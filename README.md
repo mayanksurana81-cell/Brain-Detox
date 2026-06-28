@@ -171,20 +171,6 @@ Development Status:
 
 ---
 
-# Screenshots
-
-Add screenshots of:
-
-* Dashboard
-* Statistics
-* Settings
-* Block Screen
-* Math Challenge
-
-inside `/screenshots`.
-
----
-
 # License
 
 This project is intended for learning and portfolio purposes.
