@@ -35,6 +35,10 @@ fun StatisticsScreen(
 ) {
     val state by viewModel.state.collectAsState()
 
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        viewModel.refresh()
+    }
+
     Scaffold(
         topBar = { TopAppBar(title = { Text("Statistics") }) }
     ) { padding ->

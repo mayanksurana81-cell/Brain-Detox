@@ -1,78 +1,85 @@
 package com.example.braindetox.core
 
-import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.util.Log
 
+/**
+ * Lightweight foreground-app detector that uses queryUsageStats() instead of
+ * queryEvents().  queryUsageStats() is fast (returns pre-aggregated data) and
+ * reliably tells us which package was most recently in the foreground.
+ *
+ * tick() returns an incremental delta of how many milliseconds the current
+ * foreground app has been active since the previous call.
+ */
 class UsageTracker(context: Context) {
+
+    companion object {
+        private const val TAG = "UsageTracker"
+    }
 
     private val usageStatsManager =
         context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
 
+    private var lastTickTimeMillis: Long = System.currentTimeMillis()
     private var lastForegroundPackage: String? = null
-    private var sessionStartMillis: Long = 0L
 
+    /**
+     * Returns the package name currently in the foreground by checking the
+     * most-recently-used app in the last 60 seconds of UsageStats data.
+     */
     fun getForegroundPackage(): String? {
-        val end = System.currentTimeMillis()
-        val start = end - 10_000
-        val events = usageStatsManager.queryEvents(start, end)
-        val event = UsageEvents.Event()
-        var lastPackage: String? = null
-        while (events.hasNextEvent()) {
-            events.getNextEvent(event)
-            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
-                event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
-            ) {
-                lastPackage = event.packageName
-            }
+        val now = System.currentTimeMillis()
+        // Query the last 60 seconds — small window = fast, but enough data
+        val stats = usageStatsManager.queryUsageStats(
+            UsageStatsManager.INTERVAL_DAILY,
+            now - 60_000,
+            now
+        )
+        if (stats.isNullOrEmpty()) {
+            Log.d(TAG, "getForegroundPackage: no usage stats returned (permission missing?)")
+            return null
         }
-        return lastPackage
+
+        // The app with the most recent lastTimeUsed is the current foreground app
+        val recent = stats
+            .filter { it.lastTimeUsed > 0 }
+            .maxByOrNull { it.lastTimeUsed }
+
+        return recent?.packageName
     }
 
     /**
-     * Returns elapsed foreground time in millis for the current session if the
-     * foreground app changed, otherwise null.
+     * Call every N seconds from the monitor loop.
+     * Returns which package is in the foreground and how many millis have
+     * elapsed since the last tick (attributed to that package).
      */
-    fun tick(): UsageTickResult {
+    fun tick(): ActiveSessionTick {
         val current = getForegroundPackage()
         val now = System.currentTimeMillis()
+        val delta = now - lastTickTimeMillis
+        lastTickTimeMillis = now
 
-        if (current == lastForegroundPackage) {
-            return UsageTickResult(currentPackage = current, completedSession = null)
-        }
-
-        val completed = if (lastForegroundPackage != null && sessionStartMillis > 0) {
-            CompletedSession(
-                packageName = lastForegroundPackage!!,
-                durationMillis = now - sessionStartMillis
-            )
+        // Only attribute time if the same app was in the foreground last tick too.
+        // This avoids crediting the full delta to an app that just switched in.
+        val attributedMillis = if (current != null && current == lastForegroundPackage) {
+            delta
         } else {
-            null
+            0L
         }
 
         lastForegroundPackage = current
-        sessionStartMillis = if (current != null) now else 0L
 
-        return UsageTickResult(currentPackage = current, completedSession = completed)
-    }
+        Log.d(TAG, "tick: pkg=$current, delta=${delta}ms, attributed=${attributedMillis}ms")
 
-    fun flushCurrentSession(): CompletedSession? {
-        val now = System.currentTimeMillis()
-        val pkg = lastForegroundPackage ?: return null
-        if (sessionStartMillis <= 0) return null
-        val session = CompletedSession(pkg, now - sessionStartMillis)
-        lastForegroundPackage = null
-        sessionStartMillis = 0L
-        return session
+        return ActiveSessionTick(
+            packageName = current,
+            durationMillis = attributedMillis
+        )
     }
 }
 
-data class UsageTickResult(
-    val currentPackage: String?,
-    val completedSession: CompletedSession?
-)
-
-data class CompletedSession(
-    val packageName: String,
+data class ActiveSessionTick(
+    val packageName: String?,
     val durationMillis: Long
 )

@@ -79,7 +79,17 @@ class BrainDetoxRepository(private val db: AppDatabase) {
     suspend fun shouldBlock(packageName: String): Boolean {
         resetDailyLimitsIfNeeded()
         val app = getBlockedApp(packageName) ?: return false
-        return app.isBlocked && app.remainingMinutesToday <= 0
+        if (!app.isBlocked) return false
+
+        // Use real-time millisecond-precision check instead of cached remainingMinutesToday
+        val today = LocalDate.now().toEpochDay()
+        val totalTodayMillis = usageLogDao.getTotalMillisForAppOnDay(packageName, today)
+        val limitMillis = app.dailyLimitMinutes.toLong() * 60_000L
+
+        val shouldBlock = totalTodayMillis >= limitMillis
+        android.util.Log.d("BrainDetoxRepo",
+            "shouldBlock($packageName): used=${totalTodayMillis}ms, limit=${limitMillis}ms, block=$shouldBlock")
+        return shouldBlock
     }
 
     suspend fun isChallengeOnCooldown(): Boolean {
@@ -115,14 +125,15 @@ class BrainDetoxRepository(private val db: AppDatabase) {
 
     suspend fun recordUsage(packageName: String, durationMillis: Long) {
         if (durationMillis <= 0) return
-        resetDailyLimitsIfNeeded()
 
-        val app = getBlockedApp(packageName) ?: return
+        val app = getBlockedApp(packageName)
+        if (app == null) {
+            // Not a monitored app — skip silently
+            return
+        }
         if (!app.isBlocked) return
 
-        val minutesUsed = (durationMillis / 60_000).toInt().coerceAtLeast(1)
-        val newRemaining = (app.remainingMinutesToday - minutesUsed).coerceAtLeast(0)
-        blockedAppDao.update(app.copy(remainingMinutesToday = newRemaining).toEntity())
+        resetDailyLimitsIfNeeded()
 
         val now = System.currentTimeMillis()
         usageLogDao.insert(
@@ -134,6 +145,18 @@ class BrainDetoxRepository(private val db: AppDatabase) {
                 durationMillis = durationMillis
             ).toEntity()
         )
+        
+        // Accurate real-time calculation: sum all milliseconds for today
+        val today = LocalDate.now().toEpochDay()
+        val totalTodayMillis = usageLogDao.getTotalMillisForAppOnDay(packageName, today)
+        val minutesUsed = (totalTodayMillis / 60_000).toInt()
+        
+        val newRemaining = (app.dailyLimitMinutes - minutesUsed).coerceAtLeast(0)
+        blockedAppDao.update(app.copy(remainingMinutesToday = newRemaining).toEntity())
+
+        android.util.Log.d("BrainDetoxRepo",
+            "recordUsage($packageName): +${durationMillis}ms, totalToday=${totalTodayMillis}ms, " +
+            "limit=${app.dailyLimitMinutes}min, remaining=${newRemaining}min")
     }
 
     suspend fun resetDailyLimitsIfNeeded() {

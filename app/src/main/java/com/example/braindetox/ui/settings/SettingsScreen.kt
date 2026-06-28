@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -21,6 +22,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -46,6 +48,40 @@ fun SettingsScreen(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     var showAddApps by remember { mutableStateOf(false) }
+
+    // Confirmation dialog state
+    var confirmDialogApp by remember { mutableStateOf<BlockedApp?>(null) }
+    var confirmDialogNewLimit by remember { mutableIntStateOf(0) }
+
+    // Show confirmation dialog when a limit change is pending
+    if (confirmDialogApp != null) {
+        val app = confirmDialogApp!!
+        AlertDialog(
+            onDismissRequest = { confirmDialogApp = null },
+            title = { Text("Change Daily Limit") },
+            text = {
+                Text(
+                    "Change ${app.displayName} daily limit from " +
+                    "${app.dailyLimitMinutes} minutes to $confirmDialogNewLimit minutes?"
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.updateAppLimit(app, confirmDialogNewLimit)
+                        confirmDialogApp = null
+                    }
+                ) {
+                    Text("Confirm")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDialogApp = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     Scaffold(
         topBar = { TopAppBar(title = { Text("Settings") }) }
@@ -113,7 +149,11 @@ fun SettingsScreen(
                 BlockedAppSettingsCard(
                     app = app,
                     onToggle = { viewModel.toggleAppBlocked(app, it) },
-                    onLimitChange = { viewModel.updateAppLimit(app, it) },
+                    onLimitChange = { newLimit ->
+                        // Show confirmation dialog instead of immediately saving
+                        confirmDialogApp = app
+                        confirmDialogNewLimit = newLimit
+                    },
                     onRemove = { viewModel.removeApp(app) }
                 )
             }

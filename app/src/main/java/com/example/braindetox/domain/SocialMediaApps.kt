@@ -14,7 +14,7 @@ object SocialMediaApps {
         PresetSocialApp("com.pinterest", "Pinterest")
     )
 
-    val TIMER_PRESETS = listOf(15, 30, 45, 60, 90, 120)
+    val TIMER_PRESETS = listOf(1, 15, 30, 45, 60, 90, 120)
     val QUESTION_COUNTS = listOf(3, 5, 7, 10)
     val REWARD_MINUTES = listOf(5, 10, 15, 20, 30)
 }

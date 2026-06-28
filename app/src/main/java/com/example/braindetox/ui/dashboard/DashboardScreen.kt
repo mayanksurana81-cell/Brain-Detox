@@ -47,6 +47,10 @@ fun DashboardScreen(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
 
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        viewModel.refresh(context)
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
