@@ -150,10 +150,11 @@ fun SettingsScreen(
                     app = app,
                     onToggle = { viewModel.toggleAppBlocked(app, it) },
                     onLimitChange = { newLimit ->
-                        // Show confirmation dialog instead of immediately saving
                         confirmDialogApp = app
                         confirmDialogNewLimit = newLimit
                     },
+                    onDisplayModeChange = { mode -> viewModel.updateAppDisplayMode(app, mode) },
+                    onReelLimitChange = { limit -> viewModel.updateAppReelLimit(app, limit) },
                     onRemove = { viewModel.removeApp(app) }
                 )
             }
@@ -191,6 +192,8 @@ private fun BlockedAppSettingsCard(
     app: BlockedApp,
     onToggle: (Boolean) -> Unit,
     onLimitChange: (Int) -> Unit,
+    onDisplayModeChange: (com.example.braindetox.domain.model.DisplayMode) -> Unit,
+    onReelLimitChange: (Int?) -> Unit,
     onRemove: () -> Unit
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -213,6 +216,38 @@ private fun BlockedAppSettingsCard(
                     )
                 }
             }
+
+            if (app.packageName == "com.instagram.android") {
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(top = 8.dp))
+                Text("Enforcement Mode", style = MaterialTheme.typography.labelSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(
+                        selected = app.displayMode == com.example.braindetox.domain.model.DisplayMode.TIMER,
+                        onClick = { onDisplayModeChange(com.example.braindetox.domain.model.DisplayMode.TIMER) },
+                        label = { Text("Timer Only") }
+                    )
+                    FilterChip(
+                        selected = app.displayMode == com.example.braindetox.domain.model.DisplayMode.REEL_COUNTER,
+                        onClick = { onDisplayModeChange(com.example.braindetox.domain.model.DisplayMode.REEL_COUNTER) },
+                        label = { Text("Timer + Reels") }
+                    )
+                }
+
+                if (app.displayMode == com.example.braindetox.domain.model.DisplayMode.REEL_COUNTER) {
+                    androidx.compose.foundation.layout.Spacer(Modifier.padding(top = 8.dp))
+                    Text("Daily Reel Limit", style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf(10, 20, 50, 100).forEach { limit ->
+                            FilterChip(
+                                selected = app.dailyReelLimit == limit,
+                                onClick = { onReelLimitChange(limit) },
+                                label = { Text("$limit") }
+                            )
+                        }
+                    }
+                }
+            }
+
             TextButton(onClick = onRemove) { Text("Remove", color = MaterialTheme.colorScheme.error) }
         }
     }

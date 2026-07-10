@@ -12,7 +12,9 @@ data class BlockedAppEntity(
     val dailyLimitMinutes: Int,
     val remainingMinutesToday: Int,
     val isBlocked: Boolean,
-    val lastResetDateEpochDay: Long
+    val lastResetDateEpochDay: Long,
+    val displayMode: String = "TIMER",
+    val dailyReelLimit: Int? = null
 )
 
 @Entity(tableName = "usage_logs")
@@ -23,6 +25,14 @@ data class UsageLogEntity(
     val startTimeMillis: Long,
     val endTimeMillis: Long,
     val durationMillis: Long
+)
+
+@Entity(tableName = "reel_counts")
+data class ReelCountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val packageName: String,
+    val dateEpochDay: Long,
+    val count: Int
 )
 
 @Entity(tableName = "challenge_settings")

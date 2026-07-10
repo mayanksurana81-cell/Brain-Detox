@@ -17,7 +17,9 @@ fun BlockedAppEntity.toDomain() = BlockedApp(
     dailyLimitMinutes = dailyLimitMinutes,
     remainingMinutesToday = remainingMinutesToday,
     isBlocked = isBlocked,
-    lastResetDate = LocalDate.ofEpochDay(lastResetDateEpochDay)
+    lastResetDate = LocalDate.ofEpochDay(lastResetDateEpochDay),
+    displayMode = com.example.braindetox.domain.model.DisplayMode.valueOf(displayMode),
+    dailyReelLimit = dailyReelLimit
 )
 
 fun BlockedApp.toEntity() = BlockedAppEntity(
@@ -28,7 +30,9 @@ fun BlockedApp.toEntity() = BlockedAppEntity(
     dailyLimitMinutes = dailyLimitMinutes,
     remainingMinutesToday = remainingMinutesToday,
     isBlocked = isBlocked,
-    lastResetDateEpochDay = lastResetDate.toEpochDay()
+    lastResetDateEpochDay = lastResetDate.toEpochDay(),
+    displayMode = displayMode.name,
+    dailyReelLimit = dailyReelLimit
 )
 
 fun UsageLogEntity.toDomain() = UsageLog(

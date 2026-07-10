@@ -101,3 +101,18 @@ interface UserPreferencesDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(prefs: UserPreferencesEntity)
 }
+
+@Dao
+interface ReelCountDao {
+    @Insert
+    suspend fun insert(reelCount: ReelCountEntity)
+
+    @Query("SELECT COUNT(*) FROM reel_counts WHERE packageName = :pkg AND dateEpochDay = :day")
+    suspend fun getCountForAppOnDay(pkg: String, day: Long): Int
+
+    @Query("SELECT COUNT(*) FROM reel_counts WHERE packageName = :pkg AND dateEpochDay = :day")
+    fun observeCountForAppOnDay(pkg: String, day: Long): Flow<Int>
+
+    @Query("DELETE FROM reel_counts WHERE dateEpochDay < :cutoffDay")
+    suspend fun deleteOlderThan(cutoffDay: Long)
+}

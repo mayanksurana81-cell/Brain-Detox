@@ -29,24 +29,10 @@ class UsageTracker(context: Context) {
      * most-recently-used app in the last 60 seconds of UsageStats data.
      */
     fun getForegroundPackage(): String? {
-        val now = System.currentTimeMillis()
-        // Query the last 60 seconds — small window = fast, but enough data
-        val stats = usageStatsManager.queryUsageStats(
-            UsageStatsManager.INTERVAL_DAILY,
-            now - 60_000,
-            now
-        )
-        if (stats.isNullOrEmpty()) {
-            Log.d(TAG, "getForegroundPackage: no usage stats returned (permission missing?)")
-            return null
-        }
-
-        // The app with the most recent lastTimeUsed is the current foreground app
-        val recent = stats
-            .filter { it.lastTimeUsed > 0 }
-            .maxByOrNull { it.lastTimeUsed }
-
-        return recent?.packageName
+        // UsageStatsManager is notoriously delayed/throttled on many devices,
+        // causing it to return empty events or stale states for minutes at a time.
+        // BlockAccessibilityService gets real-time window state changes instantly.
+        return com.example.braindetox.service.BlockAccessibilityService.currentForegroundPackage
     }
 
     /**

@@ -110,6 +110,18 @@ class SettingsViewModel(
         }
     }
 
+    fun updateAppDisplayMode(app: BlockedApp, mode: com.example.braindetox.domain.model.DisplayMode) {
+        viewModelScope.launch {
+            repository.updateBlockedApp(app.copy(displayMode = mode))
+        }
+    }
+
+    fun updateAppReelLimit(app: BlockedApp, reelLimit: Int?) {
+        viewModelScope.launch {
+            repository.updateBlockedApp(app.copy(dailyReelLimit = reelLimit))
+        }
+    }
+
     fun removeApp(app: BlockedApp) {
         viewModelScope.launch {
             repository.removeBlockedApp(app.packageName)

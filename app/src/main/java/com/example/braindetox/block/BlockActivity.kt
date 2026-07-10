@@ -39,7 +39,10 @@ class BlockActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        isBlockScreenActive = true
+
         val blockedPackage = intent.getStringExtra(EXTRA_PACKAGE_NAME).orEmpty()
+        val blockReason = intent.getStringExtra(EXTRA_BLOCK_REASON).orEmpty()
 
         setContent {
             BrainDetoxTheme {
@@ -57,14 +60,20 @@ class BlockActivity : ComponentActivity() {
                 BlockScreen(
                     appName = appName,
                     onCooldown = onCooldown,
+                    blockReason = blockReason,
                     onClose = { goHome() },
                     onSolveChallenge = {
-                        startActivity(MathChallengeActivity.intent(this, blockedPackage))
+                        startActivity(MathChallengeActivity.intent(this@BlockActivity, blockedPackage))
                         finish()
                     }
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        isBlockScreenActive = false
     }
 
     private fun goHome() {
@@ -78,8 +87,15 @@ class BlockActivity : ComponentActivity() {
 
     companion object {
         private const val EXTRA_PACKAGE_NAME = "extra_package_name"
+        private const val EXTRA_BLOCK_REASON = "extra_block_reason"
+        
+        @Volatile
+        var isBlockScreenActive = false
+            private set
 
-        fun showBlockingScreen(context: Context, packageName: String) {
+        fun showBlockingScreen(context: Context, packageName: String, reason: String = "TIME_LIMIT") {
+            if (isBlockScreenActive) return
+            
             val intent = Intent(context, BlockActivity::class.java)
                 .addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -87,6 +103,7 @@ class BlockActivity : ComponentActivity() {
                         Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
                 )
                 .putExtra(EXTRA_PACKAGE_NAME, packageName)
+                .putExtra(EXTRA_BLOCK_REASON, reason)
             context.startActivity(intent)
         }
     }
@@ -96,6 +113,7 @@ class BlockActivity : ComponentActivity() {
 fun BlockScreen(
     appName: String,
     onCooldown: Boolean,
+    blockReason: String,
     onClose: () -> Unit,
     onSolveChallenge: () -> Unit
 ) {
@@ -107,14 +125,14 @@ fun BlockScreen(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "Daily limit reached",
+            text = if (blockReason == "REEL_LIMIT") "You've watched all your allotted reels today" else "Daily limit reached",
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center
         )
         Spacer(Modifier.height(12.dp))
         Text(
-            text = "You've used all your allotted time for $appName today. Take a break or solve math problems to unlock more time.",
+            text = if (blockReason == "REEL_LIMIT") "You've reached your daily reel limit for $appName today. Take a break or solve math problems to unlock more." else "You've used all your allotted time for $appName today. Take a break or solve math problems to unlock more time.",
             style = MaterialTheme.typography.bodyLarge,
             textAlign = TextAlign.Center,
             color = MaterialTheme.colorScheme.onSurfaceVariant

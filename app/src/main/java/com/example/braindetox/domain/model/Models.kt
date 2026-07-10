@@ -7,6 +7,19 @@ enum class Difficulty {
     EASY, MEDIUM, HARD
 }
 
+enum class DisplayMode {
+    TIMER, REEL_COUNTER
+}
+
+enum class BlockReason {
+    TIME_LIMIT, REEL_LIMIT
+}
+
+data class BlockStatus(
+    val shouldBlock: Boolean,
+    val reason: BlockReason? = null
+)
+
 data class BlockedApp(
     val id: Long = 0,
     val packageName: String,
@@ -15,7 +28,9 @@ data class BlockedApp(
     val dailyLimitMinutes: Int,
     val remainingMinutesToday: Int,
     val isBlocked: Boolean,
-    val lastResetDate: LocalDate
+    val lastResetDate: LocalDate,
+    val displayMode: DisplayMode = DisplayMode.TIMER,
+    val dailyReelLimit: Int? = null
 ) {
     val usedMinutesToday: Int get() = (dailyLimitMinutes - remainingMinutesToday).coerceAtLeast(0)
     val isOverLimit: Boolean get() = remainingMinutesToday <= 0

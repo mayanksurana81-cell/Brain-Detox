@@ -23,6 +23,7 @@ class BrainDetoxRepository(private val db: AppDatabase) {
     private val challengeSettingsDao = db.challengeSettingsDao()
     private val challengeSessionDao = db.challengeSessionDao()
     private val userPreferencesDao = db.userPreferencesDao()
+    private val reelCountDao = db.reelCountDao()
 
     fun observeBlockedApps(): Flow<List<BlockedApp>> =
         blockedAppDao.observeBlockedApps().map { list -> list.map { it.toDomain() } }
@@ -89,21 +90,50 @@ class BrainDetoxRepository(private val db: AppDatabase) {
         return baseLimitMinutes + extraMinutes
     }
 
-    suspend fun shouldBlock(packageName: String): Boolean {
+    suspend fun shouldBlock(packageName: String): com.example.braindetox.domain.model.BlockStatus {
         resetDailyLimitsIfNeeded()
-        val app = getBlockedApp(packageName) ?: return false
-        if (!app.isBlocked) return false
+        val app = getBlockedApp(packageName) ?: return com.example.braindetox.domain.model.BlockStatus(false)
+        if (!app.isBlocked) return com.example.braindetox.domain.model.BlockStatus(false)
 
         val effectiveLimit = getEffectiveLimitMinutes(packageName, app.dailyLimitMinutes)
         val today = LocalDate.now().toEpochDay()
         val totalTodayMillis = usageLogDao.getTotalMillisForAppOnDay(packageName, today)
         val effectiveLimitMillis = effectiveLimit.toLong() * 60_000L
 
-        val shouldBlock = totalTodayMillis >= effectiveLimitMillis
-        android.util.Log.d("BrainDetoxRepo",
-            "shouldBlock($packageName): used=${totalTodayMillis}ms, effectiveLimit=${effectiveLimitMillis}ms " +
-            "(base=${app.dailyLimitMinutes}min + extra=${effectiveLimit - app.dailyLimitMinutes}min), block=$shouldBlock")
-        return shouldBlock
+        if (totalTodayMillis >= effectiveLimitMillis) {
+            android.util.Log.d("BrainDetoxRepo",
+                "shouldBlock($packageName): used=${totalTodayMillis}ms >= effectiveLimit=${effectiveLimitMillis}ms. Block: TIME_LIMIT")
+            return com.example.braindetox.domain.model.BlockStatus(true, com.example.braindetox.domain.model.BlockReason.TIME_LIMIT)
+        }
+
+        if (app.displayMode == com.example.braindetox.domain.model.DisplayMode.REEL_COUNTER && app.dailyReelLimit != null) {
+            val currentReels = getReelCountForToday(packageName)
+            val bonusReels = challengeSessionDao.getTotalRewardMinutesSince(packageName, LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()) * 5
+            val effectiveReelLimit = app.dailyReelLimit + bonusReels
+
+            if (currentReels >= effectiveReelLimit) {
+                android.util.Log.d("BrainDetoxRepo",
+                    "shouldBlock($packageName): reels=$currentReels >= effectiveReelLimit=$effectiveReelLimit. Block: REEL_LIMIT")
+                return com.example.braindetox.domain.model.BlockStatus(true, com.example.braindetox.domain.model.BlockReason.REEL_LIMIT)
+            }
+        }
+
+        return com.example.braindetox.domain.model.BlockStatus(false)
+    }
+
+    suspend fun getReelCountForToday(packageName: String): Int {
+        val today = LocalDate.now().toEpochDay()
+        return reelCountDao.getCountForAppOnDay(packageName, today)
+    }
+
+    fun observeReelCountForToday(packageName: String): Flow<Int> {
+        val today = LocalDate.now().toEpochDay()
+        return reelCountDao.observeCountForAppOnDay(packageName, today)
+    }
+
+    suspend fun incrementReelCount(packageName: String) {
+        val today = LocalDate.now().toEpochDay()
+        reelCountDao.insert(com.example.braindetox.data.local.ReelCountEntity(packageName = packageName, dateEpochDay = today, count = 1))
     }
 
     suspend fun isChallengeOnCooldown(): Boolean {
@@ -218,6 +248,7 @@ class BrainDetoxRepository(private val db: AppDatabase) {
     private suspend fun purgeOldData() {
         val cutoff = LocalDate.now().minusDays(90).toEpochDay()
         usageLogDao.deleteOlderThan(cutoff)
+        reelCountDao.deleteOlderThan(cutoff)
     }
 
     suspend fun getAppUsageSummaries(): List<AppUsageSummary> {

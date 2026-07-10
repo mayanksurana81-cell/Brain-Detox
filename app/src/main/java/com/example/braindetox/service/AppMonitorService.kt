@@ -56,11 +56,15 @@ class AppMonitorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var monitorJob: Job? = null
     private lateinit var usageTracker: UsageTracker
+    private lateinit var overlayManager: OverlayManager
+    private var lastOverlayPackage: String? = null
 
     override fun onCreate() {
         super.onCreate()
+        Log.d("OverlayDebug", "AppMonitorService onCreate")
         Log.d(TAG, "onCreate")
         usageTracker = UsageTracker(this)
+        overlayManager = OverlayManager(this)
 
         val notification = buildNotification("Monitoring active")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -83,6 +87,7 @@ class AppMonitorService : Service() {
 
     override fun onDestroy() {
         Log.d(TAG, "onDestroy")
+        overlayManager.hide()
         monitorJob?.cancel()
         scope.cancel()
         super.onDestroy()
@@ -92,32 +97,68 @@ class AppMonitorService : Service() {
 
     private fun startMonitoring() {
         monitorJob?.cancel()
+        Log.d("OverlayDebug", "startMonitoring() called, launching coroutine")
         monitorJob = scope.launch {
+            Log.d("OverlayDebug", "Monitoring loop started in coroutine")
             val repo = BrainDetoxApplication.instance.repository
             Log.d(TAG, "Monitoring loop started")
             while (isActive) {
                 try {
                     val tick = usageTracker.tick()
+                    Log.d("OverlayDebug", "Tick executed. package=${tick.packageName}, duration=${tick.durationMillis}")
+
                     if (tick.packageName != null && tick.durationMillis > 0) {
                         Log.d(TAG, "Recording ${tick.durationMillis}ms for ${tick.packageName}")
                         repo.recordUsage(tick.packageName, tick.durationMillis)
 
                         // Active mid-session blocking:
-                        // Check if this app should now be blocked, and if we have
-                        // the overlay permission (SYSTEM_ALERT_WINDOW) which is an
-                        // explicit Android exemption allowing background activity starts.
-                        if (repo.shouldBlock(tick.packageName) &&
-                            android.provider.Settings.canDrawOverlays(this@AppMonitorService)
-                        ) {
+                        val blockStatus = repo.shouldBlock(tick.packageName)
+                        if (blockStatus.shouldBlock && android.provider.Settings.canDrawOverlays(this@AppMonitorService)) {
                             Log.d(TAG, "BLOCKING ${tick.packageName} mid-session from monitor service")
                             com.example.braindetox.block.BlockActivity.showBlockingScreen(
                                 this@AppMonitorService,
-                                tick.packageName
+                                tick.packageName,
+                                blockStatus.reason?.name ?: "TIME_LIMIT"
                             )
+                        }
+
+                        // Overlay logic
+                        val app = repo.getBlockedApp(tick.packageName)
+                        Log.d("OverlayDebug", "App lookup for ${tick.packageName}: isBlocked=${app?.isBlocked}, shouldBlock=${blockStatus.shouldBlock}")
+                        
+                        if (app != null && app.isBlocked && !blockStatus.shouldBlock) {
+                            Log.d("OverlayDebug", "App is foregrounded and not blocked: ${tick.packageName}. Triggering overlay update.")
+                            if (app.displayMode == com.example.braindetox.domain.model.DisplayMode.REEL_COUNTER && app.dailyReelLimit != null) {
+                                val currentReels = repo.getReelCountForToday(tick.packageName)
+                                val bonusReels = com.example.braindetox.BrainDetoxApplication.instance.repository.getChallengeSettings().minutesRewardPerChallenge * 5 // Rough estimate, ideally from challenge_sessions
+                                val effectiveReelLimit = app.dailyReelLimit + bonusReels // We should ideally get effectiveReelLimit from repo
+                                Log.d("OverlayDebug", "Showing reel overlay: $currentReels Reels")
+                                overlayManager.showOrUpdate("$currentReels Reels")
+                            } else {
+                                val effectiveLimit = repo.getBlockedApp(tick.packageName)?.dailyLimitMinutes ?: app.dailyLimitMinutes
+                                // Just a simple proxy:
+                                Log.d("OverlayDebug", "Showing timer overlay: ${app.remainingMinutesToday}m left")
+                                overlayManager.showOrUpdate("${app.remainingMinutesToday}m left")
+                            }
+                            lastOverlayPackage = tick.packageName
+                        } else {
+                            if (lastOverlayPackage != null) {
+                                Log.d("OverlayDebug", "Hiding overlay because app is null, not blocked, or should be blocked.")
+                                overlayManager.hide()
+                                lastOverlayPackage = null
+                            }
+                        }
+
+                    } else {
+                        if (lastOverlayPackage != null) {
+                            Log.d("OverlayDebug", "Hiding overlay because package is null or duration is 0.")
+                            overlayManager.hide()
+                            lastOverlayPackage = null
                         }
                     }
                     updateNotification()
                 } catch (e: Exception) {
+                    Log.e("OverlayDebug", "Error in monitoring loop: ${e.message}", e)
                     Log.e(TAG, "Error in monitoring loop", e)
                 }
                 delay(POLL_INTERVAL_MS)

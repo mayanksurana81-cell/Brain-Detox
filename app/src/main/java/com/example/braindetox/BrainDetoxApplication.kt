@@ -16,6 +16,7 @@ class BrainDetoxApplication : Application() {
         instance = this
 
         val db = Room.databaseBuilder(this, AppDatabase::class.java, "brain_detox.db")
+            .addMigrations(AppDatabase.MIGRATION_1_2)
             .fallbackToDestructiveMigration()
             .build()
 
