@@ -76,19 +76,33 @@ class BrainDetoxRepository(private val db: AppDatabase) {
     suspend fun getBlockedApp(packageName: String): BlockedApp? =
         blockedAppDao.getByPackage(packageName)?.toDomain()
 
+    /**
+     * Returns the effective daily limit for an app, including any extra time
+     * granted today via math challenges.
+     */
+    private suspend fun getEffectiveLimitMinutes(packageName: String, baseLimitMinutes: Int): Int {
+        val startOfDay = LocalDate.now()
+            .atStartOfDay(ZoneId.systemDefault())
+            .toInstant()
+            .toEpochMilli()
+        val extraMinutes = challengeSessionDao.getTotalRewardMinutesSince(packageName, startOfDay)
+        return baseLimitMinutes + extraMinutes
+    }
+
     suspend fun shouldBlock(packageName: String): Boolean {
         resetDailyLimitsIfNeeded()
         val app = getBlockedApp(packageName) ?: return false
         if (!app.isBlocked) return false
 
-        // Use real-time millisecond-precision check instead of cached remainingMinutesToday
+        val effectiveLimit = getEffectiveLimitMinutes(packageName, app.dailyLimitMinutes)
         val today = LocalDate.now().toEpochDay()
         val totalTodayMillis = usageLogDao.getTotalMillisForAppOnDay(packageName, today)
-        val limitMillis = app.dailyLimitMinutes.toLong() * 60_000L
+        val effectiveLimitMillis = effectiveLimit.toLong() * 60_000L
 
-        val shouldBlock = totalTodayMillis >= limitMillis
+        val shouldBlock = totalTodayMillis >= effectiveLimitMillis
         android.util.Log.d("BrainDetoxRepo",
-            "shouldBlock($packageName): used=${totalTodayMillis}ms, limit=${limitMillis}ms, block=$shouldBlock")
+            "shouldBlock($packageName): used=${totalTodayMillis}ms, effectiveLimit=${effectiveLimitMillis}ms " +
+            "(base=${app.dailyLimitMinutes}min + extra=${effectiveLimit - app.dailyLimitMinutes}min), block=$shouldBlock")
         return shouldBlock
     }
 
@@ -101,11 +115,9 @@ class BrainDetoxRepository(private val db: AppDatabase) {
     }
 
     suspend fun grantExtraTime(packageName: String, minutes: Int, correctAnswers: Int, totalQuestions: Int) {
-        val app = getBlockedApp(packageName) ?: return
-        val updated = app.copy(remainingMinutesToday = app.remainingMinutesToday + minutes)
-        blockedAppDao.update(updated.toEntity())
-
         val now = System.currentTimeMillis()
+
+        // Record the challenge session (this is what getEffectiveLimitMinutes reads)
         challengeSessionDao.insert(
             ChallengeSession(
                 startedAtMillis = now,
@@ -117,10 +129,23 @@ class BrainDetoxRepository(private val db: AppDatabase) {
             ).toEntity()
         )
 
+        // Update remainingMinutesToday for the dashboard display
+        val app = getBlockedApp(packageName) ?: return
+        val effectiveLimit = getEffectiveLimitMinutes(packageName, app.dailyLimitMinutes)
+        val today = LocalDate.now().toEpochDay()
+        val totalTodayMillis = usageLogDao.getTotalMillisForAppOnDay(packageName, today)
+        val minutesUsed = (totalTodayMillis / 60_000).toInt()
+        val newRemaining = (effectiveLimit - minutesUsed).coerceAtLeast(0)
+        blockedAppDao.update(app.copy(remainingMinutesToday = newRemaining).toEntity())
+
         val prefs = getPreferences()
         userPreferencesDao.upsert(
             prefs.copy(lastChallengeCompletedAtMillis = now).toEntity()
         )
+
+        android.util.Log.d("BrainDetoxRepo",
+            "grantExtraTime($packageName): +${minutes}min, effectiveLimit=${effectiveLimit}min, " +
+            "used=${minutesUsed}min, remaining=${newRemaining}min")
     }
 
     suspend fun recordUsage(packageName: String, durationMillis: Long) {
@@ -146,17 +171,18 @@ class BrainDetoxRepository(private val db: AppDatabase) {
             ).toEntity()
         )
         
-        // Accurate real-time calculation: sum all milliseconds for today
+        // Accurate real-time calculation using effective limit (base + challenge rewards)
+        val effectiveLimit = getEffectiveLimitMinutes(packageName, app.dailyLimitMinutes)
         val today = LocalDate.now().toEpochDay()
         val totalTodayMillis = usageLogDao.getTotalMillisForAppOnDay(packageName, today)
         val minutesUsed = (totalTodayMillis / 60_000).toInt()
         
-        val newRemaining = (app.dailyLimitMinutes - minutesUsed).coerceAtLeast(0)
+        val newRemaining = (effectiveLimit - minutesUsed).coerceAtLeast(0)
         blockedAppDao.update(app.copy(remainingMinutesToday = newRemaining).toEntity())
 
         android.util.Log.d("BrainDetoxRepo",
             "recordUsage($packageName): +${durationMillis}ms, totalToday=${totalTodayMillis}ms, " +
-            "limit=${app.dailyLimitMinutes}min, remaining=${newRemaining}min")
+            "effectiveLimit=${effectiveLimit}min, remaining=${newRemaining}min")
     }
 
     suspend fun resetDailyLimitsIfNeeded() {
@@ -200,12 +226,18 @@ class BrainDetoxRepository(private val db: AppDatabase) {
         val weekStart = LocalDate.now().minusDays(6).toEpochDay()
         return blockedAppDao.getAll().map { entity ->
             val app = entity.toDomain()
+            val effectiveLimit = getEffectiveLimitMinutes(app.packageName, app.dailyLimitMinutes)
             val todayMillis = usageLogDao.getTotalMillisForAppOnDay(app.packageName, today)
             val weekLogs = usageLogDao.getUsageForRange(weekStart, today)
                 .filter { it.packageName == app.packageName }
+            val minutesUsed = (todayMillis / 60_000).toInt()
+            val remaining = (effectiveLimit - minutesUsed).coerceAtLeast(0)
             AppUsageSummary(
-                app = app,
-                todayMinutesUsed = (todayMillis / 60_000).toInt(),
+                app = app.copy(
+                    dailyLimitMinutes = effectiveLimit,
+                    remainingMinutesToday = remaining
+                ),
+                todayMinutesUsed = minutesUsed,
                 weekMinutesUsed = (weekLogs.sumOf { it.durationMillis } / 60_000).toInt()
             )
         }

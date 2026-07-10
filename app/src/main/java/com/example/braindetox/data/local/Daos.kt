@@ -82,6 +82,12 @@ interface ChallengeSessionDao {
         "SELECT COUNT(*) FROM challenge_sessions WHERE completedAtMillis IS NOT NULL AND startedAtMillis >= :since"
     )
     suspend fun countCompletedSince(since: Long): Int
+
+    @Query(
+        "SELECT COALESCE(SUM(rewardMinutesGranted), 0) FROM challenge_sessions " +
+        "WHERE appPackageName = :packageName AND startedAtMillis >= :since"
+    )
+    suspend fun getTotalRewardMinutesSince(packageName: String, since: Long): Int
 }
 
 @Dao

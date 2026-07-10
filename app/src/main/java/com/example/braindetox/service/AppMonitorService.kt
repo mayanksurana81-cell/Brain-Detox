@@ -28,16 +28,20 @@ import kotlinx.coroutines.launch
  * Foreground service that polls the current foreground app every [POLL_INTERVAL_MS]
  * and records accumulated usage time to the database.
  *
- * This service does NOT launch BlockActivity.  Blocking is handled exclusively
- * by [BlockAccessibilityService] which reacts to window-change events in
- * real time and has the system-level privilege to start activities.
+ * When the daily limit is exceeded while the user is still inside the blocked app,
+ * this service launches [com.example.braindetox.block.BlockActivity] directly.
+ * This requires the SYSTEM_ALERT_WINDOW (overlay) permission, which is an explicit
+ * Android exemption allowing background activity starts.
+ *
+ * [BlockAccessibilityService] provides a complementary blocking path that triggers
+ * instantly on app switches.
  */
 class AppMonitorService : Service() {
 
     companion object {
         private const val TAG = "AppMonitorService"
         private const val NOTIFICATION_ID = 1
-        private const val POLL_INTERVAL_MS = 5_000L   // 5 seconds for accurate tracking
+        private const val POLL_INTERVAL_MS = 3_000L   // 3 seconds for fast blocking response
 
         fun start(context: Context) {
             val intent = Intent(context, AppMonitorService::class.java)
@@ -97,6 +101,20 @@ class AppMonitorService : Service() {
                     if (tick.packageName != null && tick.durationMillis > 0) {
                         Log.d(TAG, "Recording ${tick.durationMillis}ms for ${tick.packageName}")
                         repo.recordUsage(tick.packageName, tick.durationMillis)
+
+                        // Active mid-session blocking:
+                        // Check if this app should now be blocked, and if we have
+                        // the overlay permission (SYSTEM_ALERT_WINDOW) which is an
+                        // explicit Android exemption allowing background activity starts.
+                        if (repo.shouldBlock(tick.packageName) &&
+                            android.provider.Settings.canDrawOverlays(this@AppMonitorService)
+                        ) {
+                            Log.d(TAG, "BLOCKING ${tick.packageName} mid-session from monitor service")
+                            com.example.braindetox.block.BlockActivity.showBlockingScreen(
+                                this@AppMonitorService,
+                                tick.packageName
+                            )
+                        }
                     }
                     updateNotification()
                 } catch (e: Exception) {

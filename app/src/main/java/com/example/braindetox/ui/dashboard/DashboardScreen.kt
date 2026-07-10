@@ -47,8 +47,12 @@ fun DashboardScreen(
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
 
+    // Auto-refresh every 10 seconds while the dashboard is visible
     androidx.compose.runtime.LaunchedEffect(Unit) {
-        viewModel.refresh(context)
+        while (true) {
+            viewModel.refresh(context)
+            kotlinx.coroutines.delay(10_000L)
+        }
     }
 
     Scaffold(
