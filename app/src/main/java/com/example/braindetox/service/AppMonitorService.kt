@@ -128,6 +128,7 @@ class AppMonitorService : Service() {
                         
                         if (app != null && app.isBlocked && !blockStatus.shouldBlock) {
                             Log.d("OverlayDebug", "App is foregrounded and not blocked: ${tick.packageName}. Triggering overlay update.")
+                            Log.d("OverlayDebug", "Instagram overlay check: displayMode=${app.displayMode}, dailyReelLimit=${app.dailyReelLimit}, isBlocked=${app.isBlocked}, shouldBlock=${blockStatus.shouldBlock}")
                             if (app.displayMode == com.example.braindetox.domain.model.DisplayMode.REEL_COUNTER && app.dailyReelLimit != null) {
                                 val currentReels = repo.getReelCountForToday(tick.packageName)
                                 val bonusReels = com.example.braindetox.BrainDetoxApplication.instance.repository.getChallengeSettings().minutesRewardPerChallenge * 5 // Rough estimate, ideally from challenge_sessions

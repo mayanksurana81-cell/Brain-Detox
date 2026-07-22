@@ -18,6 +18,9 @@ import kotlinx.coroutines.launch
  * 2. Checks whether the *new* foreground app should be blocked.
  * 3. If blocked → launches BlockActivity immediately.
  *
+ * For Instagram specifically, all non-WINDOW_STATE_CHANGED events are delegated
+ * to [ReelDetector] for reel counting via confidence-scored snapshots.
+ *
  * This service has the system-level privilege to start activities from the
  * background, unlike a regular foreground Service which is restricted on
  * Android 10+.
@@ -39,22 +42,19 @@ class BlockAccessibilityService : AccessibilityService() {
     private var lastBlockedPackage: String? = null
     private var lastBlockTimeMillis: Long = 0L
 
-    /** Reel Detection Debounce */
-    private var lastReelIncrementTimeMillis: Long = 0L
-    private val REEL_DEBOUNCE_MS = 1500L
+    /** Reel detection delegate — initialized in [onServiceConnected] */
+    private var reelDetector: ReelDetector? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        
+
         val newPackage = event.packageName?.toString() ?: return
-        
+
+        // Delegate Instagram events to ReelDetector for reel counting.
+        // ReelDetector handles its own event filtering (only cares about
+        // TYPE_WINDOW_CONTENT_CHANGED and TYPE_VIEW_SCROLLED).
         if (newPackage == "com.instagram.android") {
-            Log.d("ReelDebug", "Accessibility event received: packageName=${event.packageName}, type=${event.eventType}")
-        }
-        
-        // Handle reel detection for Instagram
-        if (newPackage == "com.instagram.android") {
-            handleInstagramReelDetection(event)
+            reelDetector?.onAccessibilityEvent(event)
         }
 
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
@@ -67,6 +67,14 @@ class BlockAccessibilityService : AccessibilityService() {
             newPackage.startsWith("com.google.android.inputmethod")) return
 
         val now = System.currentTimeMillis()
+
+        // Reset reel detector when leaving Instagram
+        if (currentForegroundPackage == "com.instagram.android" &&
+            newPackage != "com.instagram.android"
+        ) {
+            Log.d(TAG, "Left Instagram — resetting ReelDetector")
+            reelDetector?.reset()
+        }
 
         scope.launch {
             try {
@@ -99,7 +107,7 @@ class BlockAccessibilityService : AccessibilityService() {
                     Log.d(TAG, "BLOCKING $newPackage — launching BlockActivity")
                     lastBlockedPackage = newPackage
                     lastBlockTimeMillis = now
-                    
+
                     if (!BlockActivity.isBlockScreenActive) {
                         BlockActivity.showBlockingScreen(
                             this@BlockAccessibilityService,
@@ -114,50 +122,13 @@ class BlockAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun handleInstagramReelDetection(event: AccessibilityEvent) {
-        // Detect significant scroll which indicates a new reel
-        val eventType = event.eventType
-        // TYPE_WINDOW_CONTENT_CHANGED is far too noisy (fires constantly during video playback)
-        if (eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            val className = event.className?.toString() ?: return
-            
-            // Typical ViewPager2 / RecyclerView classes used for reels
-            if (className.contains("RecyclerView") || className.contains("ViewPager")) {
-                val now = System.currentTimeMillis()
-                if (now - lastReelIncrementTimeMillis > REEL_DEBOUNCE_MS) {
-                    lastReelIncrementTimeMillis = now
-                    Log.d("ReelDebug", "Reel change detected, incrementing")
-                    
-                    scope.launch {
-                        try {
-                            val repo = BrainDetoxApplication.instance.repository
-                            repo.incrementReelCount("com.instagram.android")
-                            val newCount = repo.getReelCountForToday("com.instagram.android")
-                            Log.d("ReelDebug", "Reel count after increment: $newCount")
-                            
-                            val status = repo.shouldBlock("com.instagram.android")
-                            if (status.shouldBlock && status.reason == com.example.braindetox.domain.model.BlockReason.REEL_LIMIT) {
-                                // Guard against stacked activities
-                                if (BlockActivity.isBlockScreenActive) return@launch
-                                
-                                Log.d(TAG, "BLOCKING com.instagram.android due to REEL_LIMIT")
-                                BlockActivity.showBlockingScreen(this@BlockAccessibilityService, "com.instagram.android", status.reason.name)
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Error incrementing reel count", e)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     override fun onInterrupt() {
         Log.d(TAG, "onInterrupt")
     }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
-        Log.d(TAG, "Accessibility service connected and active")
+        reelDetector = ReelDetector(this)
+        Log.d(TAG, "Accessibility service connected — ReelDetector initialized")
     }
 }
