@@ -14,57 +14,30 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Reel detection via confidence-scored content snapshots with two-phase confirmation.
+ * Reel detection via lightweight identity extraction and a two-phase confirmation pipeline.
  *
- * ## Architecture
+ * ## Detection Philosophy
+ * The detector determines whether the user transitioned from the current reel to another.
+ * It is a local comparison problem. We extract only stable reel content to create a
+ * lightweight ReelIdentity.
  *
- * 1. Accessibility events are **scheduling triggers only** — never the source of truth.
- *    Both TYPE_WINDOW_CONTENT_CHANGED and TYPE_VIEW_SCROLLED are accepted as triggers
- *    because neither alone is reliable (v1 and v2 failures documented in commit history).
+ * ## Reels Surface & Creator Extraction
+ * Verified against English pattern: "^Reel by (.+?)\\. Double tap to play or pause\\.$"
  *
- * 2. A **trailing debounce** ([DEBOUNCE_MS]) ensures the accessibility tree is traversed
- *    only once per UI stabilization, not once per raw event (a single swipe can generate
- *    20-60 events).
+ * ## Caption Extraction
+ * Dynamic UI and Chrome are filtered out. We pick the longest meaningful text as caption.
  *
- * 3. After debounce, [rootInActiveWindow] is read and traversed **once** to build a
- *    [ReelSnapshot] capturing the identity of the currently visible reel.
+ * ## Overlay Detection
+ * Structural detection of modals (comments, share sheets, etc.) stops identity generation.
  *
- * 4. The snapshot is scored via [ReelSnapshot.confidence]. Below [CONFIDENCE_THRESHOLD]
- *    it is rejected. There is no separate `isUsable()` gate.
+ * ## Recent Identity Deque (Phase 2 - currently pending)
+ * Will use a fixed-size deque of size 3 to suppress duplicates (bounce-back).
  *
- * 5. **Two-phase confirmation**: a snapshot must match [pendingSnapshot] (proving the UI
- *    has stabilized) AND differ from [lastAcceptedSnapshot] (proving a new reel) before
- *    the counter increments. This deliberately adds ~2x debounce latency — an intentional
- *    accuracy/latency tradeoff, not a bug.
- *
- * ## Identity Fields
- *
- * - **primaryIdentity**: Creator/username. Detected via @-prefix patterns and resource ID
- *   hints containing "user"/"author"/"creator". Worth 3 confidence points.
- * - **secondaryIdentity**: Caption or audio label. Detected via resource ID hints
- *   ("audio"/"music"/"caption") or longer text (>30 chars). Worth 1 confidence point.
- * - **stableIdentity**: hashCode() of all visible non-dynamic text, sorted for
- *   order-independence. Catch-all fingerprint. Worth 2 confidence points.
- *
- * A snapshot with only stableIdentity (confidence = 2) is accepted. This is intentional —
- * if Instagram obfuscates all resource IDs, the text hash alone is sufficient.
- *
- * ## Fallback Strategy
- *
- * If Instagram changes its UI such that all identity fields return null/blank, the detector
- * will log rejection decisions with the full node tree, making it possible to identify
- * which fields stopped populating and adapt the extraction logic.
- *
- * ## Rapid Scrolling Tradeoff
- *
- * During extremely rapid scrolling, the two-phase confirmation may miss some transitions
- * because the UI never stabilizes long enough for two consecutive identical snapshots.
- * This is a deliberate accuracy tradeoff: preferring zero false positives over perfect
- * recall during unrealistically fast scrolling.
- *
- * @param accessibilityService The parent service, used to read [rootInActiveWindow].
- *
- * Instagram version tested: [to be documented after first tree inspection]
+ * ## Confirmation State Machine
+ * 1. Build ReelIdentity.
+ * 2. Store as pending.
+ * 3. On next stabilization, if matches pending, confirm it.
+ * 4. Compare with last accepted (or deque). If new, increment.
  */
 class ReelDetector(
     private val accessibilityService: AccessibilityService
@@ -72,124 +45,72 @@ class ReelDetector(
     companion object {
         private const val TAG = "ReelDetector"
 
-        // --- Tuning constants (centralized, no magic numbers) ---
-
-        /** Minimum confidence score to accept a snapshot. A hash-only snapshot scores 2. */
-        private const val CONFIDENCE_THRESHOLD = 2
-
-        /** Trailing debounce window. Events within this window reset the timer. */
         private const val DEBOUNCE_MS = 350L
-
-        /** Maximum age of a pending snapshot before it is considered stale and replaced. */
         private const val PENDING_TIMEOUT_MS = 3000L
-
-        /**
-         * Enable full accessibility tree logging. Set to true during development to
-         * inspect which fields Instagram exposes. Set to false in production to avoid
-         * excessive log volume.
-         */
         private const val LOG_FULL_TREE = true
+
+        private val REEL_SURFACE_REGEX = Regex("^Reel by (.+?)\\. Double tap to play or pause\\.$")
     }
 
     // ── Data classes ──────────────────────────────────────────────────────
 
-    /**
-     * Captures the identity of the currently visible reel.
-     *
-     * Field names are intentionally generic — the extraction logic determines what
-     * populates each field based on what Instagram actually exposes in the
-     * accessibility tree.
-     */
-    data class ReelSnapshot(
-        val primaryIdentity: String?,
-        val secondaryIdentity: String?,
-        val stableIdentity: Any?
-    ) {
-        /**
-         * Single confidence gate. No separate isUsable() function.
-         *
-         * Weights:
-         * - primaryIdentity (creator/username): +3
-         * - stableIdentity (text hash): +2
-         * - secondaryIdentity (caption/audio): +1
-         */
-        fun confidence(): Int {
-            var score = 0
-            if (!primaryIdentity.isNullOrBlank()) score += 3
-            if (stableIdentity != null) score += 2
-            if (!secondaryIdentity.isNullOrBlank()) score += 1
-            return score
-        }
-    }
+    data class ReelIdentity(
+        val creator: String,
+        val caption: String?
+    )
 
-    /** Snapshot with capture timestamp for expiration logic. */
-    data class TimestampedSnapshot(
-        val snapshot: ReelSnapshot,
+    data class TimestampedIdentity(
+        val identity: ReelIdentity,
         val capturedAt: Long
     )
+
+    // ── Stats ─────────────────────────────────────────────────────────────
+
+    private var statsEvents = 0
+    private var statsSkippedNotReels = 0
+    private var statsSkippedOverlay = 0
+    private var statsSkippedNoCreator = 0
+    private var statsIdentitiesBuilt = 0
+    private var statsPendingReplaced = 0
+    private var statsConfirmedReels = 0
+    private var statsRejectedIdentities = 0
 
     // ── State ─────────────────────────────────────────────────────────────
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** First phase: snapshot awaiting confirmation by a second identical snapshot. */
-    private var pendingSnapshot: TimestampedSnapshot? = null
-
-    /** Last confirmed reel. New snapshots are compared against this to detect transitions. */
-    private var lastAcceptedSnapshot: ReelSnapshot? = null
+    private var pendingIdentity: TimestampedIdentity? = null
+    // Phase 2: Fixed-size deque for the last 3 accepted identities
+    private val recentIdentities = ArrayDeque<ReelIdentity>(3)
 
     private val debounceRunnable = Runnable { onDebounceExpired() }
 
     // ── Public API ────────────────────────────────────────────────────────
 
-    /**
-     * Called by [BlockAccessibilityService] for every Instagram accessibility event.
-     *
-     * Events are scheduling triggers only. The actual detection happens in
-     * [onDebounceExpired] after the event stream goes quiet.
-     */
     fun onAccessibilityEvent(event: AccessibilityEvent) {
         val eventType = event.eventType
-
-        // Accept events that could indicate the visible UI changed.
-        // Both are needed: TYPE_VIEW_SCROLLED alone produced zero counts (v2),
-        // TYPE_WINDOW_CONTENT_CHANGED alone overcounted (v1).
-        // Together they cast a broad trigger net — the snapshot comparison,
-        // not the event type, determines whether a reel actually changed.
         if (eventType != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
             eventType != AccessibilityEvent.TYPE_VIEW_SCROLLED
         ) {
             return
         }
 
-        // Reset and restart the trailing debounce timer
+        statsEvents++
         mainHandler.removeCallbacks(debounceRunnable)
         mainHandler.postDelayed(debounceRunnable, DEBOUNCE_MS)
     }
 
-    /**
-     * Reset both snapshot slots atomically.
-     *
-     * Called when leaving Instagram or leaving the Reels surface. Both slots
-     * are always cleared together — a stale [pendingSnapshot] left from a
-     * partial debounce cycle could cause confusing behavior if compared against
-     * a freshly-reset [lastAcceptedSnapshot].
-     */
     fun reset() {
         mainHandler.removeCallbacks(debounceRunnable)
-        pendingSnapshot = null
-        lastAcceptedSnapshot = null
-        Log.d(TAG, "Reset: cleared pendingSnapshot and lastAcceptedSnapshot")
+        pendingIdentity = null
+        recentIdentities.clear()
+        Log.d(TAG, "Reset: cleared pendingIdentity and recentIdentities")
+        printStats()
     }
 
     // ── Debounce handler ──────────────────────────────────────────────────
 
-    /**
-     * Debounce expired — the event stream has gone quiet, so the UI is
-     * presumed stable. Read [rootInActiveWindow] NOW (never when the event
-     * first arrives) and traverse the tree once.
-     */
     private fun onDebounceExpired() {
         val root = accessibilityService.rootInActiveWindow
         if (root == null) {
@@ -204,19 +125,20 @@ class ReelDetector(
                 Log.d(TAG, "--- End Node Tree ---")
             }
 
-            // Single traversal builds the snapshot
-            val snapshot = buildSnapshot(root)
-            val confidence = snapshot.confidence()
+            val identity = buildIdentity(root)
+            if (identity == null) {
+                // Skips are logged inside buildIdentity
+                return
+            }
 
+            statsIdentitiesBuilt++
             Log.d(TAG, buildString {
-                appendLine("Snapshot")
-                appendLine("  Primary Identity: ${snapshot.primaryIdentity}")
-                appendLine("  Secondary Identity: ${snapshot.secondaryIdentity}")
-                appendLine("  Stable Identity: ${snapshot.stableIdentity}")
-                append("  Confidence: $confidence")
+                appendLine("Identity Built")
+                appendLine("  Creator: ${identity.creator}")
+                append("  Caption: ${identity.caption}")
             })
 
-            processSnapshot(snapshot)
+            processIdentity(identity)
         } finally {
             root.recycle()
         }
@@ -224,52 +146,50 @@ class ReelDetector(
 
     // ── Two-phase confirmation ────────────────────────────────────────────
 
-    private fun processSnapshot(snapshot: ReelSnapshot) {
-        val confidence = snapshot.confidence()
-
-        // Single confidence gate — no separate isUsable() check
-        if (confidence < CONFIDENCE_THRESHOLD) {
-            Log.d(TAG, "Decision: Rejected (confidence $confidence < threshold $CONFIDENCE_THRESHOLD)")
-            return
-        }
-
+    private fun processIdentity(identity: ReelIdentity) {
         val now = System.currentTimeMillis()
-        val currentPending = pendingSnapshot
+        val currentPending = pendingIdentity
 
-        // Phase 1: No pending snapshot — store this one and wait for confirmation
+        // Phase 1: No pending identity
         if (currentPending == null) {
-            pendingSnapshot = TimestampedSnapshot(snapshot, now)
-            Log.d(TAG, "Decision: Pending (first snapshot stored, awaiting confirmation)")
+            pendingIdentity = TimestampedIdentity(identity, now)
+            Log.d(TAG, "Decision: Pending (first identity stored, awaiting confirmation)")
             return
         }
 
-        // Pending has expired — replace it
+        // Pending has expired
         if (now - currentPending.capturedAt > PENDING_TIMEOUT_MS) {
-            pendingSnapshot = TimestampedSnapshot(snapshot, now)
+            pendingIdentity = TimestampedIdentity(identity, now)
+            statsPendingReplaced++
             Log.d(TAG, "Decision: Pending replaced (previous pending expired after ${PENDING_TIMEOUT_MS}ms)")
             return
         }
 
-        // Phase 2: Compare current snapshot to pending
-        if (snapshot != currentPending.snapshot) {
-            // UI still settling — current becomes the new pending
-            pendingSnapshot = TimestampedSnapshot(snapshot, now)
-            Log.d(TAG, "Decision: Pending replaced (snapshot differs from pending — UI still settling)")
+        // Phase 2: Compare current to pending
+        if (identity != currentPending.identity) {
+            pendingIdentity = TimestampedIdentity(identity, now)
+            statsPendingReplaced++
+            Log.d(TAG, "Decision: Pending replaced (UI still settling)")
             return
         }
 
-        // Current matches pending — UI has stabilized on this content.
-        // Now compare to last accepted to determine if it's actually a new reel.
-        if (snapshot == lastAcceptedSnapshot) {
-            pendingSnapshot = null
-            Log.d(TAG, "Decision: No Change (stabilized snapshot matches lastAccepted)")
+        // Stabilized. Phase 2 logic: compare to deque
+        if (recentIdentities.contains(identity)) {
+            pendingIdentity = null
+            statsRejectedIdentities++
+            Log.d(TAG, "Decision: Rejected (Already present in recent deque)")
             return
         }
 
-        // Different from last accepted — genuine new reel confirmed
-        lastAcceptedSnapshot = snapshot
-        pendingSnapshot = null
-        Log.d(TAG, "Decision: Incremented (new reel confirmed)")
+        // Confirmed new reel
+        if (recentIdentities.size >= 3) {
+            recentIdentities.removeLast()
+        }
+        recentIdentities.addFirst(identity)
+        pendingIdentity = null
+        statsConfirmedReels++
+        Log.d(TAG, "Decision: Incremented (Creator/Caption changed)")
+        printStats()
 
         scope.launch {
             try {
@@ -296,129 +216,98 @@ class ReelDetector(
         }
     }
 
-    // ── Snapshot extraction (single traversal) ────────────────────────────
+    // ── Identity extraction ────────────────────────────────────────────
 
-    /**
-     * Build a [ReelSnapshot] from a single traversal of the accessibility tree.
-     *
-     * The traversal collects three categories of information simultaneously:
-     * 1. **primaryIdentity** — creator/username, identified by @-prefix patterns
-     *    or resource ID hints ("user", "author", "creator").
-     * 2. **secondaryIdentity** — caption or audio label, identified by resource ID
-     *    hints ("audio", "music", "caption") or longer text content (>30 chars).
-     * 3. **stableIdentity** — hashCode() of all visible non-dynamic text, sorted
-     *    and deduplicated for order-independence.
-     *
-     * Dynamic content (like counts, timestamps, view counts, loading indicators)
-     * is filtered out to prevent the stableIdentity from changing while the user
-     * remains on the same reel.
-     */
-    private fun buildSnapshot(root: AccessibilityNodeInfo): ReelSnapshot {
-        val allTexts = mutableSetOf<String>()
-        val collector = IdentityCollector()
+    private fun buildIdentity(root: AccessibilityNodeInfo): ReelIdentity? {
+        val collector = NodeCollector()
+        collectNodes(root, collector)
 
-        collectIdentity(root, allTexts, collector)
-
-        // stableIdentity: lightweight hash of all visible non-dynamic text,
-        // sorted for order-independence. hashCode() is sufficient — no need
-        // for cryptographic hashing in a frequently-executed path.
-        val stableIdentity: Int? = if (allTexts.isNotEmpty()) {
-            allTexts.sorted().joinToString("|").hashCode()
-        } else {
-            null
+        if (collector.isOverlayOpen) {
+            statsSkippedOverlay++
+            Log.d(TAG, "SKIPPED: Overlay open")
+            return null
         }
 
-        return ReelSnapshot(
-            primaryIdentity = collector.bestPrimary,
-            secondaryIdentity = collector.bestSecondary,
-            stableIdentity = stableIdentity
+        if (collector.creator == null) {
+            if (collector.sawReelSurface) {
+                statsSkippedNoCreator++
+                Log.d(TAG, "SKIPPED: Creator unavailable (saw surface but no creator matched)")
+            } else {
+                statsSkippedNotReels++
+                Log.d(TAG, "SKIPPED: Not on Reels surface")
+            }
+            return null
+        }
+
+        var bestCaption: String? = null
+        for (text in collector.captionCandidates) {
+            if (!isDynamicOrChrome(text) && text != collector.creator) {
+                if (bestCaption == null || text.length > bestCaption.length) {
+                    // Arbitrary minimum length to avoid picking up random short UI fragments 
+                    // if they bypassed isDynamicOrChrome.
+                    if (text.length > 5) {
+                        bestCaption = text
+                    }
+                }
+            }
+        }
+
+        return ReelIdentity(
+            creator = collector.creator!!,
+            caption = bestCaption
         )
     }
 
-    /**
-     * Accumulates identity signals during tree traversal.
-     * Mutable container passed through the recursive walk.
-     */
-    private class IdentityCollector {
-        var bestPrimary: String? = null
-        var bestSecondary: String? = null
+    private class NodeCollector {
+        var isOverlayOpen = false
+        var sawReelSurface = false
+        var creator: String? = null
+        val captionCandidates = mutableListOf<String>()
     }
 
-    /**
-     * Recursive single-pass tree traversal. Collects identity signals and all
-     * visible text in one walk — the tree is never traversed a second time.
-     */
-    private fun collectIdentity(
-        node: AccessibilityNodeInfo,
-        allTexts: MutableSet<String>,
-        collector: IdentityCollector
-    ) {
+    private fun collectNodes(node: AccessibilityNodeInfo, collector: NodeCollector) {
+        if (collector.isOverlayOpen) return // short-circuit
+
         val text = node.text?.toString()?.trim()
         val desc = node.contentDescription?.toString()?.trim()
-        val resId = node.viewIdResourceName
+        val resId = node.viewIdResourceName?.lowercase()
 
-        // ── Collect non-dynamic text for stableIdentity hash ──
-        if (!text.isNullOrBlank() && !isDynamicContent(text)) {
-            allTexts.add(text)
+        // Overlay detection: Structural + Keyword fallback
+        // E.g., bottom sheets often have specific resource names or common descriptions.
+        if (resId != null && (resId.contains("bottom_sheet") || resId.contains("modal") || resId.contains("drawer"))) {
+            collector.isOverlayOpen = true
+            return
         }
-        if (!desc.isNullOrBlank() && !isDynamicContent(desc)) {
-            allTexts.add(desc)
-        }
+        val candidate = text ?: desc
+        if (candidate != null) {
+            val lower = candidate.lowercase()
+            if (lower == "add a comment..." || lower == "share to..." || lower == "reply" || lower == "type a message...") {
+                collector.isOverlayOpen = true
+                return
+            }
 
-        // ── Heuristics for primaryIdentity (creator/username) ──
-        if (collector.bestPrimary == null) {
-            val candidate = text ?: desc
-            if (candidate != null) {
-                // @username pattern: starts with @, no spaces, reasonable length
-                if (candidate.startsWith("@") &&
-                    candidate.length in 2..40 &&
-                    !candidate.contains(" ")
-                ) {
-                    collector.bestPrimary = candidate
+            // Check for Reel Surface / Creator
+            if (collector.creator == null && desc != null) {
+                val match = REEL_SURFACE_REGEX.find(desc)
+                if (match != null) {
+                    collector.sawReelSurface = true
+                    collector.creator = match.groupValues[1]
                 }
-                // Resource ID hint (may be obfuscated in future Instagram versions)
-                if (resId != null && collector.bestPrimary == null) {
-                    val resLower = resId.lowercase()
-                    if (resLower.contains("user") ||
-                        resLower.contains("author") ||
-                        resLower.contains("creator")
-                    ) {
-                        collector.bestPrimary = candidate
-                    }
-                }
+            }
+
+            if (text != null) {
+                collector.captionCandidates.add(text)
+            }
+            if (desc != null && desc != text) {
+                collector.captionCandidates.add(desc)
             }
         }
 
-        // ── Heuristics for secondaryIdentity (caption/audio) ──
-        if (collector.bestSecondary == null) {
-            val candidate = text ?: desc
-            if (candidate != null) {
-                // Audio/music label via resource ID hint
-                if (resId != null) {
-                    val resLower = resId.lowercase()
-                    if (resLower.contains("audio") ||
-                        resLower.contains("music") ||
-                        resLower.contains("sound")
-                    ) {
-                        collector.bestSecondary = candidate
-                    }
-                }
-                // Caption heuristic: longer text that isn't a username
-                if (collector.bestSecondary == null &&
-                    candidate.length > 30 &&
-                    !candidate.startsWith("@")
-                ) {
-                    collector.bestSecondary = candidate
-                }
-            }
-        }
-
-        // ── Recurse into children ──
         for (i in 0 until node.childCount) {
             val child = node.getChild(i)
             if (child != null) {
                 try {
-                    collectIdentity(child, allTexts, collector)
+                    collectNodes(child, collector)
                 } finally {
                     child.recycle()
                 }
@@ -427,40 +316,47 @@ class ReelDetector(
     }
 
     /**
-     * Returns true for content that changes continuously while remaining on the
-     * same reel. This content must be excluded from [stableIdentity] to prevent
-     * false snapshot differences.
-     *
-     * Filters: like counts, comment counts, view counts, timestamps,
-     * progress indicators, loading text, playback state labels.
+     * Filters out dynamic counters, buttons, navigation, and other UI chrome.
      */
-    private fun isDynamicContent(text: String): Boolean {
-        // Pure numeric / time-formatted strings (counters, timestamps)
+    private fun isDynamicOrChrome(text: String): Boolean {
         if (text.all { it.isDigit() || it == ',' || it == '.' || it == ':' || it == ' ' }) return true
 
         val lower = text.lowercase().trim()
 
-        // Engagement metrics: "1,234 likes", "5.2K views", "42 comments", etc.
         if (lower.matches(Regex("""^\d[\d,.]*[kmb]?\s*(likes?|views?|comments?|shares?|plays?).*"""))) return true
-
-        // Relative timestamps: "2h ago", "3 min ago", "1d", etc.
         if (lower.matches(Regex("""^\d+\s*(hr|hours?|min|minutes?|sec|seconds?|h|m|s|d|w)\s*(ago)?.*"""))) return true
 
-        // State labels that change with interaction
-        if (lower in setOf("liked", "following", "follow", "loading", "buffering", "sending")) return true
+        val chromeSet = setOf(
+            "liked", "following", "follow", "loading", "buffering", "sending",
+            "like", "comment", "share", "save", "remix", "music", "audio",
+            "home", "search", "reels", "profile", "messages", "more", "options",
+            "back", "close", "done", "cancel", "post"
+        )
+        if (lower in chromeSet) return true
+
+        // Accessibility hints
+        if (lower.contains("double tap to play") || lower.contains("button") || lower.contains("swipe")) return true
 
         return false
     }
 
+    private fun printStats() {
+        Log.d(TAG, """
+            ========== ReelDetector Stats ==========
+            Accessibility events      : $statsEvents
+            Skipped (Not Reels)       : $statsSkippedNotReels
+            Skipped (Overlay)         : $statsSkippedOverlay
+            Skipped (No Creator)      : $statsSkippedNoCreator
+            Identities built          : $statsIdentitiesBuilt
+            Pending replaced          : $statsPendingReplaced
+            Confirmed reels           : $statsConfirmedReels
+            Rejected identities       : $statsRejectedIdentities
+            ========================================
+        """.trimIndent())
+    }
+
     // ── Development logging ───────────────────────────────────────────────
 
-    /**
-     * Log the complete accessibility node tree for development inspection.
-     *
-     * Used to determine which identity fields Instagram exposes. Output goes to
-     * the "NodeTree" tag so it can be filtered independently from detection
-     * decisions (which use "ReelDetector").
-     */
     private fun logNodeTree(node: AccessibilityNodeInfo, depth: Int) {
         val indent = "  ".repeat(depth)
         val text = node.text?.toString()
