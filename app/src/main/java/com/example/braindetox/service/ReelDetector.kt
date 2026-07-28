@@ -47,6 +47,7 @@ class ReelDetector(
 
         private const val DEBOUNCE_MS = 350L
         private const val PENDING_TIMEOUT_MS = 3000L
+        private const val FORCED_CONFIRM_DELAY_MS = 500L
         private const val LOG_FULL_TREE = true
 
         private val REEL_SURFACE_REGEX = Regex("^Reel by (.+?)\\. Double tap to play or pause\\.$")
@@ -71,7 +72,8 @@ class ReelDetector(
     private var statsSkippedOverlay = 0
     private var statsSkippedNoCreator = 0
     private var statsIdentitiesBuilt = 0
-    private var statsPendingReplaced = 0
+    private var statsPendingExpired = 0
+    private var statsPendingIdentityMismatch = 0
     private var statsConfirmedReels = 0
     private var statsRejectedIdentities = 0
 
@@ -85,6 +87,7 @@ class ReelDetector(
     private val recentIdentities = ArrayDeque<ReelIdentity>(3)
 
     private val debounceRunnable = Runnable { onDebounceExpired() }
+    private val forcedConfirmRunnable = Runnable { onForcedConfirmExpired() }
 
     // ── Public API ────────────────────────────────────────────────────────
 
@@ -103,6 +106,7 @@ class ReelDetector(
 
     fun reset() {
         mainHandler.removeCallbacks(debounceRunnable)
+        mainHandler.removeCallbacks(forcedConfirmRunnable)
         pendingIdentity = null
         recentIdentities.clear()
         Log.d(TAG, "Reset: cleared pendingIdentity and recentIdentities")
@@ -144,9 +148,53 @@ class ReelDetector(
         }
     }
 
+    // ── Forced confirmation ───────────────────────────────────────────────
+
+    /**
+     * Fires once, 500ms after a pending identity is first stored.
+     * Performs a fresh tree traversal and feeds the result through the
+     * existing [processIdentity] path — no confirmation logic is bypassed.
+     */
+    private fun onForcedConfirmExpired() {
+        val root = accessibilityService.rootInActiveWindow
+        if (root == null) {
+            Log.d(TAG, "Forced confirm fired but rootInActiveWindow is null — skipping")
+            return
+        }
+
+        try {
+            if (LOG_FULL_TREE) {
+                Log.d(TAG, "--- Begin Node Tree (Forced Confirm) ---")
+                logNodeTree(root, 0)
+                Log.d(TAG, "--- End Node Tree (Forced Confirm) ---")
+            }
+
+            val identity = buildIdentity(root)
+            if (identity == null) {
+                // Skips are logged inside buildIdentity
+                return
+            }
+
+            statsIdentitiesBuilt++
+            Log.d(TAG, buildString {
+                appendLine("Identity Built (Forced Confirm)")
+                appendLine("  Creator: ${identity.creator}")
+                append("  Caption: ${identity.caption}")
+            })
+
+            processIdentity(identity)
+        } finally {
+            root.recycle()
+        }
+    }
+
     // ── Two-phase confirmation ────────────────────────────────────────────
 
     private fun processIdentity(identity: ReelIdentity) {
+        // Cancel any outstanding forced confirm — either we're confirming
+        // naturally, or we're replacing the pending it was meant to confirm.
+        mainHandler.removeCallbacks(forcedConfirmRunnable)
+
         val now = System.currentTimeMillis()
         val currentPending = pendingIdentity
 
@@ -154,21 +202,44 @@ class ReelDetector(
         if (currentPending == null) {
             pendingIdentity = TimestampedIdentity(identity, now)
             Log.d(TAG, "Decision: Pending (first identity stored, awaiting confirmation)")
+            // Schedule one guaranteed confirmation attempt
+            mainHandler.postDelayed(forcedConfirmRunnable, FORCED_CONFIRM_DELAY_MS)
             return
         }
 
         // Pending has expired
         if (now - currentPending.capturedAt > PENDING_TIMEOUT_MS) {
+            val elapsed = now - currentPending.capturedAt
+            val wouldHaveMatched = identity == currentPending.identity
+            Log.d(TAG, buildString {
+                appendLine("========== Pending Expired ==========")
+                appendLine("Pending Creator : ${currentPending.identity.creator}")
+                appendLine("Pending Caption : ${currentPending.identity.caption}")
+                appendLine("Current Creator : ${identity.creator}")
+                appendLine("Current Caption : ${identity.caption}")
+                appendLine("Elapsed Time    : ${elapsed}ms")
+                appendLine("Would identities have matched? ${if (wouldHaveMatched) "YES" else "NO"}")
+                append("====================================")
+            })
             pendingIdentity = TimestampedIdentity(identity, now)
-            statsPendingReplaced++
+            statsPendingExpired++
             Log.d(TAG, "Decision: Pending replaced (previous pending expired after ${PENDING_TIMEOUT_MS}ms)")
             return
         }
 
         // Phase 2: Compare current to pending
         if (identity != currentPending.identity) {
+            Log.d(TAG, buildString {
+                appendLine("========== Pending Identity Mismatch ==========")
+                appendLine("Pending Creator : ${currentPending.identity.creator}")
+                appendLine("Pending Caption : ${currentPending.identity.caption}")
+                appendLine("Current Creator : ${identity.creator}")
+                appendLine("Current Caption : ${identity.caption}")
+                appendLine("Reason: Identity changed before confirmation")
+                append("==============================================")
+            })
             pendingIdentity = TimestampedIdentity(identity, now)
-            statsPendingReplaced++
+            statsPendingIdentityMismatch++
             Log.d(TAG, "Decision: Pending replaced (UI still settling)")
             return
         }
@@ -348,7 +419,8 @@ class ReelDetector(
             Skipped (Overlay)         : $statsSkippedOverlay
             Skipped (No Creator)      : $statsSkippedNoCreator
             Identities built          : $statsIdentitiesBuilt
-            Pending replaced          : $statsPendingReplaced
+            Pending expired           : $statsPendingExpired
+            Pending identity mismatch : $statsPendingIdentityMismatch
             Confirmed reels           : $statsConfirmedReels
             Rejected identities       : $statsRejectedIdentities
             ========================================
