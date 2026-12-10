@@ -24,13 +24,31 @@ A native Android productivity application that helps users reduce excessive soci
 
 # Current Screens
 
+### 1. Home Dashboard (Daily Usage Limits & Protection Status)
+Shows active protection status, daily streak, challenges completed, remaining time, AI Usage Coach entry, and real-time per-app daily usage progress bars.
+
+<img src="docs/screenshots/dashboard.jpg" width="280" alt="Dashboard Screen" />
+
+### 2. Weekly Statistics (7-Day Vertical Bar Chart & Per-App Breakdown)
+Displays the 7-day vertical usage bar chart, per-app weekly totals, streak, and achievements.
+
+<img src="docs/screenshots/statistics.jpg" width="280" alt="Statistics Screen" />
+
+### 3. Settings — Permissions & Monitored Apps
+Lifecycle-aware permission cards (`Usage Access`, `Accessibility Service`, `Display Over Other Apps`, `Battery Optimization`) and per-app daily limit pill chips + Instagram `Timer Only` / `Timer + Reels` enforcement mode.
+
+<p float="left">
+  <img src="docs/screenshots/settings_permissions.jpg" width="280" alt="Settings Permissions" />
+  <img src="docs/screenshots/settings_apps.jpg" width="280" alt="Settings Blocked Apps" />
+</p>
+
+### 4. AI Usage Coach (On-Demand 7-Day Insights)
+User-triggered 7-day analysis powered by Firebase AI Logic (`gemini-3.5-flash-lite`) with explicit limit approval.
+
+<img src="docs/screenshots/ai_usage_coach.jpg" width="280" alt="AI Usage Coach Screen" />
+
+* Block Screen & Math Challenge (interception and unlock flow)
 * Onboarding Flow (5 steps: Welcome, Permissions, App Selection Grid, Daily Limits, Math Challenges)
-* Dashboard
-* Statistics
-* Settings
-* AI Usage Coach
-* Block Screen
-* Math Challenge
 
 ---
 
