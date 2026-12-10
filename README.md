@@ -2,7 +2,7 @@
 
 A native Android productivity application that helps users reduce excessive social media usage by enforcing daily screen-time limits through real-time monitoring and math-based challenges.
 
-> Built using Kotlin, Jetpack Compose, Room, WorkManager, Accessibility Services and UsageStats APIs.
+> Built using Kotlin, Jetpack Compose (Material 3 Dark Theme), Room, WorkManager, Accessibility Services, Foreground Services, and Firebase AI Logic (`gemini-3.5-flash-lite`).
 
 ---
 
@@ -10,42 +10,40 @@ A native Android productivity application that helps users reduce excessive soci
 
 ## Core Functionality
 
-* Real-time app usage monitoring
+* Real-time app usage monitoring (3-second foreground polling + Accessibility event tracking)
 * Daily usage limits for selected applications
-* Automatic app blocking after daily limit is exceeded
-* Math challenge to temporarily unlock blocked applications
-* Daily streak tracking
-* Weekly usage statistics
-* Usage dashboard
-* Settings screen for monitored apps
-* Material 3 UI built with Jetpack Compose
+* Automatic app blocking after daily limit is exceeded (instant on app switch + mid-session enforcement)
+* Math challenge to temporarily unlock blocked applications with cooldowns
+* **AI Usage Coach (Version 1)** powered by Firebase AI Logic (`gemini-3.5-flash-lite`) with explicit limit approval
+* Daily streak tracking & 7-day vertical bar chart statistics
+* Unified Material 3 Dark Theme across all 8 screens (5 Onboarding + 3 Main)
+* Lifecycle-aware permission management (`Usage Access`, `Accessibility Service`, `Battery Optimization`, `Display over other apps`)
 
 ---
 
 # Current Screens
 
+* Onboarding Flow (5 steps: Welcome, Permissions, App Selection Grid, Daily Limits, Math Challenges)
 * Dashboard
 * Statistics
 * Settings
+* AI Usage Coach
 * Block Screen
 * Math Challenge
-* Onboarding Flow
 
 ---
 
 # Tech Stack
 
-* Kotlin
-* Jetpack Compose
-* Material 3
-* MVVM Architecture
-* Room Database
-* WorkManager
-* UsageStatsManager
-* AccessibilityService
-* Foreground Service
-* Coroutines
-* StateFlow
+* Kotlin `2.0.21` & Coroutines / `StateFlow`
+* Jetpack Compose & Material 3 (Unified Dark Theme)
+* MVVM Architecture with Manual Dependency Injection
+* Room Database (`v2` with `MIGRATION_1_2` & transactional updates)
+* WorkManager (`DailyResetWorker`)
+* AccessibilityService (`BlockAccessibilityService` + `ReelDetector`)
+* Foreground Service (`AppMonitorService` + `OverlayManager`)
+* Firebase AI Logic (`firebase-ai`, `gemini-3.5-flash-lite`) & App Check
+* `kotlinx.serialization` for strict structured JSON parsing
 
 ---
 
@@ -112,30 +110,40 @@ This version implements the complete monitoring pipeline.
 
 # Permissions Required
 
-* Usage Access
-* Accessibility Service
-* Foreground Service
-* Boot Completed
-* Overlay (optional)
+* Usage Access (`PACKAGE_USAGE_STATS`)
+* Accessibility Service (`BIND_ACCESSIBILITY_SERVICE`)
+* Battery Optimization Exemption (`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`)
+* Display Over Other Apps (`SYSTEM_ALERT_WINDOW`)
+* Foreground Service (`FOREGROUND_SERVICE_SPECIAL_USE`)
+* Boot Completed (`RECEIVE_BOOT_COMPLETED`)
+* Notifications (`POST_NOTIFICATIONS`, Android 13+)
+* Internet (`INTERNET`, for Firebase AI Logic)
 
 ---
 
 # Project Structure
 
+```text
+app/src/
+ ├── debug/   (Debug App Check + Debug Gemini connectivity diagnostic)
+ ├── release/ (Release App Check stub)
+ ├── test/    (Unit tests for weekly analytics, AI parsing/validation, ViewModel)
+ └── main/java/com/example/braindetox/
+      ├── ai/         (AiUsageCoachClient, FirebaseAiUsageCoachClient, PromptBuilder, Parser, Validator)
+      ├── block/      (BlockActivity)
+      ├── challenge/  (MathChallengeActivity)
+      ├── core/       (PermissionHelper, UsageTracker)
+      ├── data/       (AppDatabase, Entities, Daos, Converters, BrainDetoxRepository)
+      ├── domain/     (MathProblemGenerator, SocialMediaApps, domain models)
+      ├── receiver/   (BootReceiver)
+      ├── service/    (AppMonitorService, BlockAccessibilityService, OverlayManager, ReelDetector)
+      ├── ui/         (coach, components, dashboard, navigation, onboarding, settings, statistics, theme, viewmodel)
+      ├── worker/     (DailyResetWorker)
+      ├── BrainDetoxApplication.kt
+      └── MainActivity.kt
 ```
-app/
- ├── block/
- ├── challenge/
- ├── core/
- ├── data/
- ├── domain/
- ├── receiver/
- ├── service/
- ├── ui/
- ├── worker/
- ├── BrainDetoxApplication.kt
- └── MainActivity.kt
-```
+
+> For a deep-dive technical reference, see [BRAIN_DETOX_CONTEXT.md](BRAIN_DETOX_CONTEXT.md).
 
 ---
 
@@ -155,19 +163,18 @@ app/
 
 # Status
 
-Current Version: **v0.1.0**
+Current Version: **v0.2.0**
 
 Development Status:
 
-* ✅ Core architecture complete
-* ✅ Real-time monitoring implemented
-* ✅ Usage tracking functional
-* ✅ Automatic blocking functional
-* ✅ Math challenge workflow implemented
-* ✅ Statistics dashboard
-* 🚧 UI polish
-* 🚧 Additional challenge types
-* 🚧 Cloud sync
+* ✅ Core MVVM architecture & Room v2 persistence
+* ✅ Real-time monitoring (`AppMonitorService` + `BlockAccessibilityService`)
+* ✅ Automatic blocking & Math Challenge unlock engine
+* ✅ Unified Material 3 Dark Theme across all 8 screens
+* ✅ 4-permission onboarding flow with lifecycle-aware `ON_RESUME` refresh
+* ✅ AI Usage Coach (Version 1) with structured JSON output, validation, and transactional approval
+* ✅ JVM unit tests (`WeeklyCoachSummaryTest`, `UsageCoachParsingAndValidationTest`, `AiUsageCoachViewModelTest`)
+* 🚧 Physical-device end-to-end verification & Play Integrity App Check for production release
 
 ---
 
