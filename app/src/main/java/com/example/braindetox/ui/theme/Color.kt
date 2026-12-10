@@ -2,14 +2,24 @@ package com.example.braindetox.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val TealPrimary = Color(0xFF2E7D6B)
-val TealLight = Color(0xFF5BA898)
-val TealDark = Color(0xFF1B5E50)
-val BlueAccent = Color(0xFF4A90D9)
-val BackgroundLight = Color(0xFFF5F9F8)
-val SurfaceLight = Color(0xFFFFFFFF)
-val TextPrimary = Color(0xFF1A2E2A)
-val TextSecondary = Color(0xFF5A6E6A)
-val SuccessGreen = Color(0xFF43A047)
-val WarningOrange = Color(0xFFEF6C00)
-val ErrorRed = Color(0xFFD32F2F)
+// Unified Brain Detox Dark Palette
+val ObsidianBackground = Color(0xFF0F1419)
+val SlateCard = Color(0xFF1A222B)
+val SlateCardElevated = Color(0xFF222C38)
+val SlateBorder = Color(0xFF2D3947)
+
+val EmeraldPrimary = Color(0xFF34D399)
+val EmeraldOnPrimary = Color(0xFF062E20)
+val EmeraldContainer = Color(0xFF0F3D2E)
+val EmeraldOnContainer = Color(0xFFA7F3D0)
+
+val TextPrimary = Color(0xFFF1F5F9)
+val TextSecondary = Color(0xFF94A3B8)
+val TextMuted = Color(0xFF64748B)
+
+val BlueAccent = Color(0xFF60A5FA)
+val SuccessGreen = Color(0xFF34D399)
+val WarningOrange = Color(0xFFF59E0B)
+val ErrorRed = Color(0xFFEF4444)
+val ErrorContainerDark = Color(0xFF3B181B)
+val OnErrorContainerDark = Color(0xFFFCA5A5)

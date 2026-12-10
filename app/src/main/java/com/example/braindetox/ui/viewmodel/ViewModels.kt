@@ -277,6 +277,11 @@ class ViewModelFactory : ViewModelProvider.Factory {
                 StatisticsViewModel(repo) as T
             modelClass.isAssignableFrom(OnboardingViewModel::class.java) ->
                 OnboardingViewModel(repo) as T
+            modelClass.isAssignableFrom(AiUsageCoachViewModel::class.java) ->
+                AiUsageCoachViewModel(
+                    dataSource = repo,
+                    coachClient = BrainDetoxApplication.instance.aiUsageCoachClient
+                ) as T
             else -> throw IllegalArgumentException("Unknown ViewModel: ${modelClass.name}")
         }
     }

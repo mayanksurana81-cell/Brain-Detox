@@ -11,12 +11,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Accessibility service that is the **single authority** for blocking apps.
+ * Accessibility service that is the **single authority** for instant app-switch blocking
+ * and foreground package detection.
  *
  * On every TYPE_WINDOW_STATE_CHANGED event it:
- * 1. Records usage time for the *previous* foreground app (event-driven, no polling lag).
+ * 1. Updates [currentForegroundPackage] for [com.example.braindetox.core.UsageTracker].
  * 2. Checks whether the *new* foreground app should be blocked.
  * 3. If blocked → launches BlockActivity immediately.
+ *
+ * Usage time recording is handled solely by [AppMonitorService].
  *
  * For Instagram specifically, all non-WINDOW_STATE_CHANGED events are delegated
  * to [ReelDetector] for reel counting via confidence-scored snapshots.
@@ -29,14 +32,12 @@ class BlockAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "BlockAccessService"
+        @Volatile
         var currentForegroundPackage: String? = null
             private set
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    /** Track which package was last in the foreground and when it started */
-    private var foregroundSinceMillis: Long = 0L
 
     /** Debounce: don't fire BlockActivity repeatedly for the same package */
     private var lastBlockedPackage: String? = null
@@ -59,13 +60,11 @@ class BlockAccessibilityService : AccessibilityService() {
 
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
-        // Ignore our own app's activities (BlockActivity, MathChallengeActivity, etc.)
-        if (newPackage == applicationContext.packageName) return
-
         // Ignore system UI packages (status bar, keyboard, etc.)
         if (newPackage.startsWith("com.android.systemui") ||
             newPackage.startsWith("com.google.android.inputmethod")) return
 
+        val isOwnPackage = newPackage == applicationContext.packageName
         val now = System.currentTimeMillis()
 
         // Reset reel detector when leaving Instagram
@@ -80,21 +79,15 @@ class BlockAccessibilityService : AccessibilityService() {
             try {
                 val repo = BrainDetoxApplication.instance.repository
 
-                // --- Step 1: Record usage for the PREVIOUS foreground app ---
+                // --- Step 1: Update current foreground tracking ---
                 val prevPackage = currentForegroundPackage
-                if (prevPackage != null && foregroundSinceMillis > 0) {
-                    val elapsed = now - foregroundSinceMillis
-                    if (elapsed > 1_000) { // Ignore sub-second flickers
-                        Log.d(TAG, "Recording ${elapsed}ms usage for $prevPackage")
-                        repo.recordUsage(prevPackage, elapsed)
-                    }
-                }
-
-                // --- Step 2: Update current foreground tracking ---
                 currentForegroundPackage = newPackage
-                foregroundSinceMillis = now
+                Log.d(TAG, "Foreground transition: $prevPackage -> $newPackage")
 
-                // --- Step 3: Check if the NEW foreground app should be blocked ---
+                // Skip blocking checks for Brain Detox itself (BlockActivity, MathChallengeActivity, MainActivity)
+                if (isOwnPackage) return@launch
+
+                // --- Step 2: Check if the NEW foreground app should be blocked ---
                 val blockStatus = repo.shouldBlock(newPackage)
                 if (blockStatus.shouldBlock) {
                     // Debounce: don't spam BlockActivity for the same package

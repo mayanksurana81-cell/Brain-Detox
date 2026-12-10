@@ -32,6 +32,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.braindetox.service.AppMonitorService
+import com.example.braindetox.ui.coach.AiUsageCoachScreen
 import com.example.braindetox.ui.dashboard.DashboardScreen
 import com.example.braindetox.ui.navigation.Routes
 import com.example.braindetox.ui.onboarding.OnboardingScreen
@@ -122,9 +123,25 @@ fun BrainDetoxApp() {
                     startDestination = Routes.DASHBOARD,
                     modifier = Modifier.padding(padding)
                 ) {
-                    composable(Routes.DASHBOARD) { DashboardScreen() }
+                    composable(Routes.DASHBOARD) {
+                        DashboardScreen(
+                            onOpenAiCoach = { navController.navigate(Routes.AI_COACH) },
+                            onOpenSettings = {
+                                navController.navigate(Routes.SETTINGS) {
+                                    popUpTo(Routes.DASHBOARD) { saveState = true }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            }
+                        )
+                    }
                     composable(Routes.STATISTICS) { StatisticsScreen() }
                     composable(Routes.SETTINGS) { SettingsScreen() }
+                    composable(Routes.AI_COACH) {
+                        AiUsageCoachScreen(
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
                 }
             }
         }

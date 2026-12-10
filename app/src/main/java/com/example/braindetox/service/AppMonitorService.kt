@@ -102,10 +102,16 @@ class AppMonitorService : Service() {
             Log.d("OverlayDebug", "Monitoring loop started in coroutine")
             val repo = BrainDetoxApplication.instance.repository
             Log.d(TAG, "Monitoring loop started")
+            var pollIteration = 0L
             while (isActive) {
+                pollIteration++
                 try {
                     val tick = usageTracker.tick()
-                    Log.d("OverlayDebug", "Tick executed. package=${tick.packageName}, duration=${tick.durationMillis}")
+                    Log.d(
+                        TAG,
+                        "Poll #$pollIteration: fg=${com.example.braindetox.service.BlockAccessibilityService.currentForegroundPackage}, " +
+                            "tickPkg=${tick.packageName}, duration=${tick.durationMillis}ms"
+                    )
 
                     if (tick.packageName != null && tick.durationMillis > 0) {
                         Log.d(TAG, "Recording ${tick.durationMillis}ms for ${tick.packageName}")

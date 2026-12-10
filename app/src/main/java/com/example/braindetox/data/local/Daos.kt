@@ -22,7 +22,7 @@ interface BlockedAppDao {
     suspend fun upsert(app: BlockedAppEntity)
 
     @Update
-    suspend fun update(app: BlockedAppEntity)
+    suspend fun update(app: BlockedAppEntity): Int
 
     @Query("DELETE FROM blocked_apps WHERE packageName = :pkg")
     suspend fun deleteByPackage(pkg: String)

@@ -5,4 +5,5 @@ object Routes {
     const val DASHBOARD = "dashboard"
     const val SETTINGS = "settings"
     const val STATISTICS = "statistics"
+    const val AI_COACH = "ai_coach"
 }

@@ -1,22 +1,51 @@
 package com.example.braindetox.data.repository
 
+import androidx.room.withTransaction
 import com.example.braindetox.data.local.AppDatabase
+import com.example.braindetox.data.local.UsageLogEntity
 import com.example.braindetox.data.local.toDomain
 import com.example.braindetox.data.local.toEntity
 import com.example.braindetox.domain.model.AppUsageSummary
+import com.example.braindetox.domain.model.AppWeeklyUsage
 import com.example.braindetox.domain.model.BlockedApp
 import com.example.braindetox.domain.model.ChallengeSession
 import com.example.braindetox.domain.model.ChallengeSettings
 import com.example.braindetox.domain.model.DailyUsageSummary
 import com.example.braindetox.domain.model.Difficulty
+import com.example.braindetox.domain.model.TimeOfDayUsagePattern
 import com.example.braindetox.domain.model.UserPreferences
+import com.example.braindetox.domain.model.WeeklyCoachSummary
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
-class BrainDetoxRepository(private val db: AppDatabase) {
+sealed interface ApplyLimitResult {
+    data object Success : ApplyLimitResult
+    data object AppNotMonitored : ApplyLimitResult
+    data class LimitChanged(val actualCurrentLimitMinutes: Int) : ApplyLimitResult
+    data object InvalidLimit : ApplyLimitResult
+}
+
+interface UsageCoachDataSource {
+    suspend fun getWeeklyCoachSummary(
+        today: LocalDate = LocalDate.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): WeeklyCoachSummary
+
+    suspend fun getBlockedApp(packageName: String): BlockedApp?
+
+    suspend fun applySuggestedDailyLimit(
+        packageName: String,
+        expectedCurrentLimitMinutes: Int,
+        newLimitMinutes: Int
+    ): ApplyLimitResult
+}
+
+class BrainDetoxRepository(private val db: AppDatabase) : UsageCoachDataSource {
 
     private val blockedAppDao = db.blockedAppDao()
     private val usageLogDao = db.usageLogDao()
@@ -74,8 +103,45 @@ class BrainDetoxRepository(private val db: AppDatabase) {
         blockedAppDao.deleteByPackage(packageName)
     }
 
-    suspend fun getBlockedApp(packageName: String): BlockedApp? =
+    override suspend fun getBlockedApp(packageName: String): BlockedApp? =
         blockedAppDao.getByPackage(packageName)?.toDomain()
+
+    override suspend fun applySuggestedDailyLimit(
+        packageName: String,
+        expectedCurrentLimitMinutes: Int,
+        newLimitMinutes: Int
+    ): ApplyLimitResult {
+        if (newLimitMinutes !in 5..120) {
+            return ApplyLimitResult.InvalidLimit
+        }
+        return db.withTransaction {
+            val app = getBlockedApp(packageName) ?: return@withTransaction ApplyLimitResult.AppNotMonitored
+            if (!app.isBlocked) {
+                return@withTransaction ApplyLimitResult.AppNotMonitored
+            }
+            if (app.dailyLimitMinutes != expectedCurrentLimitMinutes) {
+                return@withTransaction ApplyLimitResult.LimitChanged(app.dailyLimitMinutes)
+            }
+
+            val effectiveLimit = getEffectiveLimitMinutes(packageName, newLimitMinutes)
+            val today = LocalDate.now().toEpochDay()
+            val totalTodayMillis = usageLogDao.getTotalMillisForAppOnDay(packageName, today)
+            val minutesUsed = (totalTodayMillis / 60_000).toInt()
+            val newRemaining = (effectiveLimit - minutesUsed).coerceAtLeast(0)
+
+            val updatedRows = blockedAppDao.update(
+                app.copy(
+                    dailyLimitMinutes = newLimitMinutes,
+                    remainingMinutesToday = newRemaining
+                ).toEntity()
+            )
+            if (updatedRows <= 0) {
+                ApplyLimitResult.AppNotMonitored
+            } else {
+                ApplyLimitResult.Success
+            }
+        }
+    }
 
     /**
      * Returns the effective daily limit for an app, including any extra time
@@ -312,5 +378,101 @@ class BrainDetoxRepository(private val db: AppDatabase) {
             }
         }
         return streak
+    }
+
+    override suspend fun getWeeklyCoachSummary(
+        today: LocalDate,
+        zoneId: ZoneId
+    ): WeeklyCoachSummary {
+        val startDate = today.minusDays(6)
+        val startDay = startDate.toEpochDay()
+        val endDay = today.toEpochDay()
+
+        val logs = usageLogDao.getUsageForRange(startDay, endDay)
+        val apps = blockedAppDao.getAll().map { it.toDomain() }
+
+        return buildWeeklyCoachSummary(
+            today = today,
+            zoneId = zoneId,
+            apps = apps,
+            logs = logs
+        )
+    }
+
+    companion object {
+        private const val REPORTING_WINDOW_DAYS = 7
+
+        /**
+         * Pure Kotlin aggregation for [WeeklyCoachSummary] over the 7-day window [today - 6, today].
+         * Historical limit-breach counts are left null because historical daily limits are not persisted.
+         */
+        internal fun buildWeeklyCoachSummary(
+            today: LocalDate,
+            zoneId: ZoneId,
+            apps: List<BlockedApp>,
+            logs: List<UsageLogEntity>
+        ): WeeklyCoachSummary {
+            val startDay = today.minusDays(6).toEpochDay()
+            val endDay = today.toEpochDay()
+            val windowLogs = logs.filter { it.dateEpochDay in startDay..endDay && it.durationMillis > 0 }
+
+            val logsByPackage = windowLogs.groupBy { it.packageName }
+            val appUsages = apps.map { app ->
+                val totalMillis = logsByPackage[app.packageName]?.sumOf { it.durationMillis } ?: 0L
+                AppWeeklyUsage(
+                    packageName = app.packageName,
+                    displayName = app.displayName,
+                    totalMinutes = (totalMillis / 60_000L).toInt(),
+                    currentDailyLimitMinutes = app.dailyLimitMinutes,
+                    limitBreachCount = null
+                )
+            }
+
+            val millisByDay = windowLogs.groupBy { it.dateEpochDay }
+                .mapValues { (_, dayLogs) -> dayLogs.sumOf { it.durationMillis } }
+
+            val dailyTotals = (6 downTo 0).map { daysAgo ->
+                val date = today.minusDays(daysAgo.toLong())
+                val millis = millisByDay[date.toEpochDay()] ?: 0L
+                DailyUsageSummary(
+                    date = date,
+                    totalMinutesUsed = (millis / 60_000L).toInt()
+                )
+            }
+
+            var morningMillis = 0L
+            var afternoonMillis = 0L
+            var eveningMillis = 0L
+            var nightMillis = 0L
+
+            for (log in windowLogs) {
+                val midpointMillis = log.startTimeMillis + (log.endTimeMillis - log.startTimeMillis) / 2L
+                val hour = ZonedDateTime.ofInstant(Instant.ofEpochMilli(midpointMillis), zoneId).hour
+                when (hour) {
+                    in 6..11 -> morningMillis += log.durationMillis
+                    in 12..17 -> afternoonMillis += log.durationMillis
+                    in 18..21 -> eveningMillis += log.durationMillis
+                    else -> nightMillis += log.durationMillis
+                }
+            }
+
+            val timeOfDayPatterns = TimeOfDayUsagePattern(
+                morningMinutes = (morningMillis / 60_000L).toInt(),
+                afternoonMinutes = (afternoonMillis / 60_000L).toInt(),
+                eveningMinutes = (eveningMillis / 60_000L).toInt(),
+                nightMinutes = (nightMillis / 60_000L).toInt()
+            )
+
+            val daysWithData = millisByDay.keys.size
+
+            return WeeklyCoachSummary(
+                appUsages = appUsages,
+                dailyTotals = dailyTotals,
+                totalLimitBreaches = null,
+                timeOfDayPatterns = timeOfDayPatterns,
+                daysWithData = daysWithData,
+                totalDaysInWindow = REPORTING_WINDOW_DAYS
+            )
+        }
     }
 }
