@@ -10,7 +10,8 @@ A native Android productivity application that helps users reduce excessive soci
 
 ## Core Functionality
 
-* Real-time app usage monitoring (3-second foreground polling + Accessibility event tracking)
+* Real-time app usage monitoring (Accessibility-driven foreground detection + 3-second `AppMonitorService` loop)
+* Instagram Reel counting & daily Reel limits (`ReelDetector` two-phase debounced Accessibility node-tree inspection)
 * Daily usage limits for selected applications
 * Automatic app blocking after daily limit is exceeded (instant on app switch + mid-session enforcement)
 * Math challenge to temporarily unlock blocked applications with cooldowns
@@ -98,7 +99,7 @@ This version implements the complete monitoring pipeline.
 ### Highlights
 
 * Rebuilt foreground usage tracking for improved reliability.
-* Optimized usage detection using recent UsageStats queries.
+* Rebuilt foreground usage tracking using `AccessibilityService` (`TYPE_WINDOW_STATE_CHANGED`) paired with a 3-second `AppMonitorService` polling loop for improved reliability.
 * Real-time event-driven blocking through AccessibilityService.
 * Accurate millisecond-based usage calculations.
 * Automatic service restart after device reboot.
