@@ -4,7 +4,9 @@ import android.accessibilityservice.AccessibilityService
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import com.example.braindetox.BrainDetoxApplication
+import com.example.braindetox.MainActivity
 import com.example.braindetox.block.BlockActivity
+import com.example.braindetox.challenge.MathChallengeActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -32,6 +34,11 @@ class BlockAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "BlockAccessService"
+        private val OWN_ACTIVITY_CLASSES = setOf(
+            MainActivity::class.java.name,
+            BlockActivity::class.java.name,
+            MathChallengeActivity::class.java.name
+        )
         @Volatile
         var currentForegroundPackage: String? = null
             private set
@@ -65,6 +72,11 @@ class BlockAccessibilityService : AccessibilityService() {
             newPackage.startsWith("com.google.android.inputmethod")) return
 
         val isOwnPackage = newPackage == applicationContext.packageName
+        if (isOwnPackage) {
+            val eventClass = event.className?.toString()
+            Log.d("BDForeground", "pkg=$newPackage class=$eventClass current=$currentForegroundPackage")
+            if (eventClass !in OWN_ACTIVITY_CLASSES) return
+        }
         val now = System.currentTimeMillis()
 
         // Reset reel detector when leaving Instagram
